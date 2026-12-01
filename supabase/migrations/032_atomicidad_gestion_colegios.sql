@@ -14,6 +14,11 @@
 -- una única transacción PostgreSQL.
 -- ============================================================
 
+-- DOCUMENTACIÓN
+-- Las RPC de colegios encapsulan operaciones funcionales y auditoría.
+-- La API comprueba los permisos y valida las relaciones antes de invocarlas.
+-- Esta migración se conserva íntegra: no ejecutarla de nuevo por documentar.
+
 BEGIN;
 
 

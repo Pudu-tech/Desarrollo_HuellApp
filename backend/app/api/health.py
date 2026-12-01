@@ -1,4 +1,19 @@
-"""
+"""HuellApp · Comprobaciones de salud.
+
+RESPONSABILIDADES
+------------------------------------------------------------
+- Informar disponibilidad de la API y comprobar conectividad con Supabase.
+
+ESTADO ACTUAL
+------------------------------------------------------------
+- Respuestas de diagnóstico sin detalles internos de conexión.
+
+SECURITY
+------------------------------------------------------------
+Las respuestas no deben exponer credenciales ni el detalle de errores internos.
+
+NOTAS DE IMPLEMENTACIÓN
+------------------------------------------------------------
 Endpoints de salud del backend de HuellAPP.
 
 Este módulo permite verificar:
@@ -23,7 +38,7 @@ router = APIRouter(
 
 
 @router.get("")
-async def health_check() -> dict[str, str]:
+def health_check() -> dict[str, str]:
     """
     Verifica que la API de HuellAPP se encuentre operativa.
 
@@ -38,7 +53,7 @@ async def health_check() -> dict[str, str]:
 
 
 @router.get("/supabase")
-async def supabase_health_check() -> dict[str, str]:
+def supabase_health_check() -> dict[str, str]:
     """
     Verifica la comunicación entre FastAPI y Supabase.
 

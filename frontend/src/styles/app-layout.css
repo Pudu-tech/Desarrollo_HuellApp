@@ -1,0 +1,318 @@
+/**
+ * HuellApp · Estilos de estructura de la aplicación, menú lateral y adaptación móvil.
+ *
+ * RESPONSABILIDADES
+ * ------------------------------------------------------------
+ * - Definir la presentación de estructura de la aplicación, menú lateral y adaptación móvil.
+ *
+ * ESTADO ACTUAL
+ * ------------------------------------------------------------
+ * - Reglas visuales complementarias a los estilos globales y los componentes.
+ *
+ * SECURITY
+ * ------------------------------------------------------------
+ * Los estilos solo modifican la presentación; ocultar o deshabilitar visualmente
+ * un control no autoriza ni protege operaciones del backend.
+ */
+
+/* Distribuye la navegación y el contenido en columnas en escritorio. */
+.app-shell {
+  display: flex;
+  min-height: 100vh;
+  background: var(--huella-gray-050);
+  color: var(--huella-ink);
+}
+
+/* Mantiene la barra visible y crea profundidad sobre el fondo con dos sombras. */
+.sidebar {
+  position: sticky;
+  z-index: 20;
+  top: 0;
+  align-self: flex-start;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+
+  width: 240px;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+
+  padding: 20px;
+
+  background: #ffffff;
+  border-right: 1px solid #dddddd;
+  box-shadow: 4px 0 10px rgba(31, 83, 96, 0.05),
+    14px 0 32px rgba(31, 83, 96, 0.09);
+}
+
+/* Cabecera institucional: nombre, descripción y acento coral. */
+.sidebar__header {
+  flex-shrink: 0;
+  margin-bottom: 16px;
+  text-align: center;
+  perspective: 700px;
+}
+
+.sidebar__title {
+  margin: 0;
+  color: var(--huella-teal-dark);
+  font-family: var(--huella-font-heading);
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+/* Icono centrado sobre el nombre, conservando la proporción del archivo. */
+.sidebar__brand-icon {
+  display: block;
+  width: 56px;
+  height: auto;
+  margin: 0 auto 12px;
+  object-fit: contain;
+  animation: sidebar-icon-turn 8s linear infinite;
+}
+
+@keyframes sidebar-icon-turn { to { transform: rotateY(360deg); } }
+
+.sidebar__header::after {
+  content: '';
+  display: block;
+  width: 100%;
+  height: 4px;
+  margin-top: 10px;
+  border-radius: 999px;
+  background: var(--huella-coral);
+}
+
+/* Permite recorrer enlaces cuando el menú supera la altura disponible. */
+.sidebar__navigation {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+/* El control de apertura solo se muestra en la versión móvil. */
+.sidebar__toggle { display: none; }
+
+/* En escritorio los contenedores de animación no alteran la distribución. */
+.sidebar__menu,
+.sidebar__menu-content {
+  display: contents;
+}
+
+/* Elimina las viñetas y define el espaciado de los accesos del menú. */
+.sidebar__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sidebar__item {
+  margin-bottom: 6px;
+}
+
+.sidebar__link {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  text-decoration: none;
+
+  border-radius: 4px;
+}
+
+.sidebar__link { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+/* Evita los colores azul y morado del navegador en enlaces nuevos y visitados.
+ * :where mantiene baja la prioridad para conservar el realce y el estado activo. */
+.sidebar__link:where(:link, :visited) {
+  color: var(--huella-navy);
+}
+/* Contador de pendientes con tamaño independiente del texto del enlace. */
+.sidebar__badge { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 5px; box-sizing: border-box; border-radius: 999px; background: #c2413b; color: #fff; font-size: 11px; font-weight: 700; line-height: 1; }
+.sidebar__link:hover {
+  background: var(--huella-coral-soft);
+  color: var(--huella-teal-dark);
+  font-weight: 600;
+}
+
+/* La página actual conserva texto blanco sobre fondo institucional. */
+.sidebar__link--active {
+  background: linear-gradient(135deg, var(--huella-teal-dark) 0%, var(--huella-teal) 100%);
+  color: var(--huella-white);
+  font-weight: 600;
+  box-shadow: 0 4px 14px rgba(36, 100, 116, 0.25);
+}
+
+.sidebar__link--active:hover {
+  background: linear-gradient(135deg, var(--huella-teal-dark) 0%, var(--huella-teal) 100%);
+  color: var(--huella-white);
+}
+
+/* Separa el perfil y las acciones de sesión de la navegación principal. */
+.sidebar__footer {
+  flex-shrink: 0;
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px solid var(--huella-gray-200);
+}
+.sidebar__profile-link { display: block; margin-bottom: 12px; color: #28616a; font-size: 13px; text-decoration: none; font-weight: 600; }
+
+.sidebar__user {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 12px 16px;
+}
+
+.sidebar__user-email {
+  color: var(--huella-navy);
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.sidebar__user-role {
+  align-self: flex-start;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--huella-coral-soft);
+  color: var(--huella-teal-dark);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+/* Acción de cierre de sesión con realce rojo al pasar el puntero. */
+.sidebar__logout {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--huella-gray-200);
+  background: var(--huella-white);
+  color: var(--huella-navy);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 430ms ease, color 160ms ease, border-color 160ms ease;
+  width: 100%;
+  justify-content: center;
+  min-height: 44px;
+}
+
+.sidebar__logout:hover:not(:disabled) {
+  background: var(--huella-danger-soft);
+  color: var(--huella-danger);
+  border-color: rgba(180, 35, 24, 0.3);
+}
+
+/* Contorno visible para recorrer el menú con el teclado. */
+.sidebar__link:focus-visible, .sidebar__logout:focus-visible {
+  outline: 2px solid var(--huella-teal);
+  outline-offset: 3px;
+}
+
+/* El fondo de ondas cubre la mitad inferior del área de contenido. */
+.app-content {
+  flex: 1;
+  min-width: 0;
+  padding: clamp(20px, 3vw, 40px);
+  background-color: #fff;
+  background-image: url('../assets/fondo-ondas.svg');
+  background-repeat: no-repeat;
+  background-position: center bottom;
+  background-size: 100% 50%;
+}
+
+/* En móvil, la barra pasa arriba y el menú se despliega verticalmente. */
+@media (max-width: 768px) {
+  .app-shell {
+    flex-direction: column;
+  }
+  .sidebar {
+    z-index: 20;
+    align-self: stretch;
+    width: auto;
+    height: auto;
+    max-height: 100dvh;
+    padding: 12px 16px;
+
+    border-right: 0;
+    border-bottom: 1px solid var(--huella-gray-200);
+    box-shadow: 0 4px 10px rgba(31, 83, 96, 0.05),
+      0 12px 28px rgba(31, 83, 96, 0.09);
+  }
+  .sidebar__header {
+    padding-bottom: 16px;
+    margin-bottom: 16px;
+  }
+
+  .sidebar__header { position: relative; margin-bottom: 0; padding-right: 110px; }
+  .sidebar__header { display: grid; grid-template-columns: 36px 1fr; column-gap: 10px; text-align: left; }
+  .sidebar__brand-icon { grid-column: 1; grid-row: 1; width: 36px; margin: 0; align-self: center; }
+  .sidebar__title { grid-column: 2; font-size: 23px; align-self: center; }
+  .sidebar__header::after { grid-column: 1 / -1; }
+  .sidebar__toggle { display: block; position: absolute; right: 0; top: 4px; padding: 8px 12px; border: 1px solid #cbd5df; border-radius: 8px; background: white; color: #203348; cursor: pointer; }
+  .sidebar__menu {
+    display: grid;
+    min-height: 0;
+    /* Recorta el desplazamiento antes de que alcance la cabecera. */
+    overflow: hidden;
+    grid-template-rows: 0fr;
+    visibility: hidden;
+    pointer-events: none;
+    /* Espera al cierre para ocultar el contenido sin cortar la animación. */
+    transition: grid-template-rows 430ms cubic-bezier(0.22, 1, 0.36, 1),
+      visibility 0s linear 430ms;
+  }
+  .sidebar__menu-content {
+    display: block;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    opacity: 0;
+    transform: translateY(-100%);
+    transition: transform 430ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 180ms ease;
+  }
+  .sidebar--open .sidebar__menu {
+    grid-template-rows: 1fr;
+    visibility: visible;
+    pointer-events: auto;
+    transition-delay: 0s;
+  }
+  .sidebar--open .sidebar__menu-content {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  .sidebar__navigation { flex: 0 1 auto; margin-top: 16px; }
+  .sidebar__footer { padding-top: 10px; }
+  .sidebar__user { margin-bottom: 8px; }
+
+  .app-content {
+    padding: 20px 16px;
+  }
+}
+
+/* Desactiva las transiciones cuando el sistema solicita menos movimiento. */
+@media (prefers-reduced-motion: reduce) {
+  .sidebar__brand-icon { animation: none; }
+  .sidebar__link, .sidebar__logout,
+  .sidebar__menu, .sidebar__menu-content {
+    transition: none;
+  }
+}
+
+/* Reduce separaciones en escritorios con poca altura disponible. */
+@media (max-height: 450px) and (min-width: 769px) {
+  .sidebar { padding: 12px; }
+  .sidebar__header { margin-bottom: 12px; }
+  .sidebar__footer { padding-top: 8px; }
+  .sidebar__user { margin-bottom: 6px; }
+}

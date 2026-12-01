@@ -1,47 +1,18 @@
 /**
- * HuellAPP
- * Detalle personal de una asignación para MONITOR.
+ * HuellApp · Detalle personal del monitor.
  *
- * Próximamente incluirá:
- * - información de actividad;
- * - estado de participación;
- * - aceptar/rechazar;
- * - registro de asistencia propia.
+ * RESPONSABILIDADES
+ * ------------------------------------------------------------
+ * - Abrir la participación propia con el contexto de navegación del monitor.
+ *
+ * ESTADO ACTUAL
+ * ------------------------------------------------------------
+ * - Reutiliza MiParticipacionPage mediante su propiedad monitor.
+ *
+ * SECURITY
+ * ------------------------------------------------------------
+ * La interfaz orienta la navegación y las acciones visibles. FastAPI valida
+ * la identidad, los permisos y las reglas de las operaciones protegidas.
  */
-
-import { Link, useParams } from 'react-router-dom'
-
-function MonitorAsignacionDetallePage() {
-  const { asignacionId } = useParams()
-
-  return (
-    <section>
-      <h2>Detalle de mi asignación</h2>
-
-      <p>
-        ID recibido: {asignacionId}
-      </p>
-
-      <button type="button">
-        Aceptar participación
-      </button>
-
-      {' '}
-
-      <button type="button">
-        Rechazar participación
-      </button>
-
-      <p>
-        El registro de asistencia se conectará después
-        con geolocalización y backend.
-      </p>
-
-      <Link to="/app/monitor/asignaciones">
-        Volver a mis asignaciones
-      </Link>
-    </section>
-  )
-}
-
-export default MonitorAsignacionDetallePage
+import MiParticipacionPage from './MiParticipacionPage'
+export default function MonitorAsignacionDetallePage() { return <MiParticipacionPage monitor /> }

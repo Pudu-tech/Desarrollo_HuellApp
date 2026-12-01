@@ -1,4 +1,20 @@
-"""
+"""HuellApp · API de autenticación.
+
+RESPONSABILIDADES
+------------------------------------------------------------
+- Exponer el perfil autenticado y sus permisos efectivos para la interfaz.
+
+ESTADO ACTUAL
+------------------------------------------------------------
+- Identidad obtenida del token validado y de los datos actuales del usuario.
+
+SECURITY
+------------------------------------------------------------
+La autorización se valida en backend con la identidad autenticada.
+No se deben confiar roles, actores ni permisos enviados por el navegador.
+
+NOTAS DE IMPLEMENTACIÓN
+------------------------------------------------------------
 Endpoints de autenticación del backend de HuellAPP.
 
 Este módulo expone rutas protegidas relacionadas con la sesión
@@ -23,8 +39,16 @@ router = APIRouter(
 )
 
 
+@router.get("/permissions", response_model=list[str])
+def get_authenticated_permissions(
+    current_user: AuthenticatedUser = Depends(get_current_user),
+) -> list[str]:
+    """Permisos efectivos de la sesión para presentar acciones en la UI."""
+    return sorted(current_user.effective_permissions)
+
+
 @router.get("/me", response_model=AuthenticatedUser)
-async def get_authenticated_user(
+def get_authenticated_user(
     current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> AuthenticatedUser:
     """

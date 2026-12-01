@@ -1,33 +1,18 @@
 /**
- * HuellAPP
- * Página base de asignaciones personales del MONITOR.
+ * HuellApp · Instancias propias del monitor.
  *
- * PENDIENTE
+ * RESPONSABILIDADES
  * ------------------------------------------------------------
- * Conectar con endpoints de asignaciones para:
- * - listar participaciones propias;
- * - aceptar/rechazar;
- * - registrar asistencia propia;
- * - consultar detalle.
+ * - Abrir el listado personal con el contexto de navegación del monitor.
+ *
+ * ESTADO ACTUAL
+ * ------------------------------------------------------------
+ * - Reutiliza MisParticipacionesPage mediante su propiedad monitor.
+ *
+ * SECURITY
+ * ------------------------------------------------------------
+ * La interfaz orienta la navegación y las acciones visibles. FastAPI valida
+ * la identidad, los permisos y las reglas de las operaciones protegidas.
  */
-
-import { Link } from 'react-router-dom'
-
-function MonitorAsignacionesPage() {
-  return (
-    <section>
-      <h2>Mis asignaciones</h2>
-
-      <p>
-        Aquí se mostrarán únicamente las asignaciones
-        relacionadas con el usuario autenticado.
-      </p>
-
-      <Link to="/app/monitor/asignaciones/demo">
-        Abrir detalle de prueba
-      </Link>
-    </section>
-  )
-}
-
-export default MonitorAsignacionesPage
+import MisParticipacionesPage from './MisParticipacionesPage'
+export default function MonitorAsignacionesPage() { return <MisParticipacionesPage monitor /> }

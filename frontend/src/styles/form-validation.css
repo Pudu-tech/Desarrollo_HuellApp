@@ -1,0 +1,32 @@
+/**
+ * HuellApp · Estilos de mensajes de validación accesibles.
+ *
+ * RESPONSABILIDADES
+ * ------------------------------------------------------------
+ * - Definir la presentación de mensajes de validación accesibles.
+ *
+ * ESTADO ACTUAL
+ * ------------------------------------------------------------
+ * - Reglas visuales complementarias a los estilos globales y los componentes.
+ *
+ * SECURITY
+ * ------------------------------------------------------------
+ * Los estilos solo modifican la presentación; ocultar o deshabilitar visualmente
+ * un control no autoriza ni protege operaciones del backend.
+ */
+.huella-field-message {
+  display: block;
+  margin-top: 7px;
+  padding: 8px 11px;
+  border-left: 3px solid #c58751;
+  border-radius: 6px;
+  background: #fff6eb;
+  color: #85552f;
+  font-size: 12px;
+  line-height: 1.5;
+  font-weight: 500;
+}
+.app-content [aria-invalid="true"] {
+  border-color: #c58751;
+  box-shadow: 0 0 0 2px #c587511a;
+}

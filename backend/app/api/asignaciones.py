@@ -1,13 +1,29 @@
-"""
-Endpoints del módulo de asignaciones de HuellAPP.
+"""HuellApp · API de instancias y participantes.
+
+RESPONSABILIDADES
+------------------------------------------------------------
+- Exponer los endpoints de instancias y participantes y coordinar consultas, validaciones y respuestas.
+
+ESTADO ACTUAL
+------------------------------------------------------------
+- Las rutas y dependencias de este módulo definen el contrato HTTP.
+
+SECURITY
+------------------------------------------------------------
+La autorización se valida en backend con la identidad autenticada.
+No se deben confiar roles, actores ni permisos enviados por el navegador.
+
+NOTAS DE IMPLEMENTACIÓN
+------------------------------------------------------------
+Endpoints del módulo de instancias de HuellAPP.
 
 FUNCIONES IMPLEMENTADAS:
-- listar asignaciones;
-- obtener detalle de una asignación;
-- crear asignaciones;
-- actualizar parcialmente una asignación;
-- cancelar asignaciones;
-- reabrir asignaciones canceladas;
+- listar instancias;
+- obtener detalle de una instancia;
+- crear instancias;
+- actualizar parcialmente una instancia;
+- cancelar instancias;
+- reabrir instancias canceladas;
 - agregar participantes;
 - quitar participantes mediante soft-delete;
 - cambiar tipo de participación;
@@ -20,8 +36,8 @@ FUNCIONES IMPLEMENTADAS:
 
 REGLAS DE SEGURIDAD:
 - Todos los endpoints utilizan autenticación y permisos.
-- MONITOR solo puede visualizar asignaciones donde figure como participante.
-- SUPERADMIN puede administrar asignaciones, pero no participar en ellas.
+- MONITOR solo puede visualizar instancias donde figure como participante.
+- SUPERADMIN puede administrar instancias, pero no participar en ellas.
 - Solo el propio participante puede aceptar o rechazar su participación.
 - Solo el propio participante puede registrar su propia asistencia.
 - Solo participaciones ACEPTADAS pueden registrar o regularizar asistencia.
@@ -34,14 +50,16 @@ REGLAS DE SEGURIDAD:
   motivo_regularizacion.
 - La gestión administrativa de participantes requiere REASSIGN_ASSIGNMENT.
 - CANCEL_ASSIGNMENT permite cancelar a SUPERADMIN, DIRECTIVA y COORDINADOR.
-- Solo SUPERADMIN y DIRECTIVA pueden reabrir una asignación CANCELADA.
-- Las asignaciones REALIZADAS, CANCELADAS o NO_REALIZADAS no permiten alterar
+- Solo SUPERADMIN y DIRECTIVA pueden reabrir una instancia CANCELADA.
+- Las instancias REALIZADAS, CANCELADAS o NO_REALIZADAS no permiten alterar
   participantes mediante el flujo operativo normal.
 - El actor siempre se obtiene desde la sesión autenticada.
 - Nunca se confía en actor_user_id, respondido_por, informado_por,
   estados iniciales ni campos de auditoría enviados por frontend.
 
 GESTIÓN HISTÓRICA DE PARTICIPANTES:
+- Los triggers escolares impiden crear/reabrir con colegios o recursos eliminados.
+- Se conserva el contrato de reemplazo de hasta dos contactos por instancia.
 - quitar un participante NO elimina físicamente el registro;
 - se utiliza activo=false + deleted_at;
 - la asistencia histórica se conserva;
@@ -50,19 +68,19 @@ GESTIÓN HISTÓRICA DE PARTICIPANTES:
 - cambiar tipo en una participación ya respondida conserva el registro
   anterior y crea uno nuevo PENDIENTE;
 - un usuario puede tener registros históricos anteriores, pero solo una
-  participación activa por asignación;
-- si desaparece el último RELATOR ACEPTADO de una asignación CONFIRMADA,
-  la asignación vuelve automáticamente a PENDIENTE.
+  participación activa por instancia;
+- si desaparece el último RELATOR ACEPTADO de una instancia CONFIRMADA,
+  la instancia vuelve automáticamente a PENDIENTE.
 
 CICLO DE VIDA:
-- una asignación terminada con al menos una asistencia PRESENTE puede pasar
+- una instancia terminada con al menos una asistencia PRESENTE puede pasar
   automáticamente a REALIZADA mediante la lógica central de base de datos;
 - después de 24 horas desde hora_fin sin ninguna asistencia PRESENTE puede
   pasar a NO_REALIZADA;
 - CANCELADA no participa en ese flujo automático;
 - NO_REALIZADA solo puede ser regularizada por DIRECTIVA o SUPERADMIN;
 - si una asistencia de una NO_REALIZADA es regularizada a PRESENTE,
-  la asignación pasa explícitamente a REALIZADA;
+  la instancia pasa explícitamente a REALIZADA;
 - AUSENTE o JUSTIFICADA no cambian NO_REALIZADA;
 - toda regularización de asistencia y cambio global de estado queda auditado.
 
@@ -94,6 +112,7 @@ from datetime import date
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from postgrest.exceptions import APIError
 from pydantic import ValidationError
 
 from app.core.security import require_permission
@@ -121,8 +140,36 @@ from app.schemas.auth import AuthenticatedUser
 
 router = APIRouter(
     prefix="/asignaciones",
-    tags=["Asignaciones"],
+    tags=["Instancias"],
 )
+
+
+@router.delete("/{asignacion_id}", status_code=status.HTTP_204_NO_CONTENT)
+def eliminar_asignacion(request: Request, asignacion_id: UUID,
+                              current_user: AuthenticatedUser = Depends(require_permission("DELETE_ASSIGNMENT"))) -> None:
+    """Retira la instancia preservando su historial; solo administradores."""
+    if current_user.role_code not in {"SUPERADMIN", "DIRECTIVA"}:
+        raise HTTPException(403, "Solo Superadmin y Directiva pueden eliminar instancias.")
+    try:
+        request_id = getattr(request.state, "request_id", None)
+        result = get_supabase_client().rpc("eliminar_asignacion_atomica", {
+            "p_asignacion_id": str(asignacion_id), "p_actor_user_id": str(current_user.id),
+            "p_request_id": str(request_id) if request_id else None,
+            "p_ip_address": request.client.host if request.client else None,
+            "p_user_agent": request.headers.get("user-agent"),
+        }).execute().data
+        if not isinstance(result, dict):
+            raise RuntimeError("Respuesta de eliminación inválida")
+        if result.get("ok") is not True:
+            if result.get("error_code") == "NOT_FOUND":
+                raise HTTPException(404, "La instancia no existe o ya fue eliminada.")
+            if result.get("error_code") in {"FORBIDDEN", "ACTOR_NOT_FOUND"}:
+                raise HTTPException(403, "No puedes eliminar esta instancia.")
+            raise RuntimeError("Eliminación no completada")
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(500, "No fue posible eliminar la instancia.")
 
 
 # ============================================================
@@ -133,6 +180,7 @@ ASIGNACION_SELECT = """
 id,
 tipo_actividad_id,
 colegio_id,
+coordinador_id,
 curso_colegio_id,
 sala_id,
 ramo_id,
@@ -166,6 +214,132 @@ CONTACTO_ASIGNACION_SELECT = """
 id,
 contacto_colegio_id
 """
+
+PARTICIPANTE_DETALLE_SELECT = PARTICIPANTE_SELECT + """,
+usuario:usuarios!usuario_id(id,nombres,apellido_paterno,apellido_materno,roles(codigo)),
+tipo:tipos_participacion!tipo_participacion_id(nombre),
+estado:estados_participacion!estado_participacion_id(codigo,nombre),
+asistencia:asistencias_asignacion(estado)
+"""
+
+
+def _participante_detalle(item: dict) -> dict:
+    """Proyecta nombres, respuesta y asistencia para el detalle sin alterar el registro."""
+    usuario = item.get("usuario") or {}
+    estado = item.get("estado") or {}
+    return {**item,
+            "usuario_nombre": " ".join(filter(None, [usuario.get("nombres"), usuario.get("apellido_paterno"), usuario.get("apellido_materno")])) or None,
+            "tipo_participacion_nombre": (item.get("tipo") or {}).get("nombre"),
+            "estado_participacion_codigo": estado.get("codigo"),
+            "asistencia_estado": _attendance_state(item),
+            "estado_participacion_nombre": estado.get("nombre")}
+
+
+def _asignados_a(participants: list[dict]) -> list[str]:
+    """Devuelve nombres ordenados de participantes vigentes, excluyendo los retirados."""
+    names = []
+    for part in participants:
+        if not part.get('activo') or part.get('deleted_at'):
+            continue
+        user = part.get('usuario') or {}
+        name = ' '.join(value.strip() for key in ('nombres', 'apellido_paterno', 'apellido_materno')
+                        if (value := user.get(key)) and value.strip())
+        names.append(name or 'Participante no disponible')
+    return sorted(names, key=str.casefold)
+
+
+def _nombre_usuario(user: dict) -> str:
+    """Construye un nombre legible desde la proyección mínima de usuario."""
+    return " ".join(
+        value.strip()
+        for key in ("nombres", "apellido_paterno", "apellido_materno")
+        if (value := user.get(key)) and value.strip()
+    ) or "Usuario no disponible"
+
+
+def _monitores_referencia(participants: list[dict]) -> list[dict]:
+    """Proyecta los participantes activos que la UI presenta en la columna Monitor.
+
+    La participación en una instancia es la fuente de verdad para este listado.
+    No se filtra por el rol actual de la cuenta del usuario, porque existen
+    participaciones históricas (por ejemplo, RELATOR) que deben seguir
+    apareciendo en el resumen aunque su clasificación haya cambiado.
+    """
+    result: dict[str, dict] = {}
+    for part in participants:
+        if not part.get("activo") or part.get("deleted_at"):
+            continue
+        user = part.get("usuario") or {}
+        if not user.get("id"):
+            continue
+        result[str(user["id"])] = {"id": user["id"], "nombre": _nombre_usuario(user)}
+    return sorted(result.values(), key=lambda item: item["nombre"].casefold())
+
+
+def _coordinadores_por_instancias(supabase, items: list[dict]) -> dict[str, list[dict]]:
+    """Resuelve el coordinador responsable persistido en cada instancia."""
+    coordinator_ids = sorted({str(item["coordinador_id"]) for item in items if item.get("coordinador_id")})
+    if not coordinator_ids:
+        return {str(item["id"]): [] for item in items}
+
+    users = (
+        supabase.table("usuarios")
+        .select("id,nombres,apellido_paterno,apellido_materno")
+        .in_("id", coordinator_ids)
+        .execute()
+        .data or []
+    )
+    names = {str(user["id"]): _nombre_usuario(user) for user in users}
+    result: dict[str, list[dict]] = {}
+    for item in items:
+        coordinator_id = str(item["coordinador_id"]) if item.get("coordinador_id") else None
+        result[str(item["id"])] = (
+            [{"id": coordinator_id, "nombre": names.get(coordinator_id, "Coordinador no disponible")}]
+            if coordinator_id else []
+        )
+    return result
+
+
+def _enriquecer_item_listado(item: dict, coordinadores: list[dict]) -> dict:
+    """Añade proyecciones de coordinación, monitores y curso para la UI administrativa."""
+    participants = item.get("participaciones") or []
+    return {
+        **item,
+        "por_reasignar": _por_reasignar(item, participants),
+        "asistencia_resumen": _attendance_counts(participants),
+        "asignados_a": _asignados_a(participants),
+        "monitores": _monitores_referencia(participants),
+        "coordinadores": coordinadores,
+        "curso_nombre": (item.get("curso") or {}).get("nombre_mostrado"),
+    }
+
+
+def _attendance_state(part: dict):
+    """Normaliza la relación de asistencia y deriva su estado operativo."""
+    from app.services.attendance_status import effective_attendance_state
+    value = part.get('asistencia') or []
+    if isinstance(value, list):
+        value = value[0] if value else {}
+    return effective_attendance_state(value.get('estado'), (part.get('estado') or {}).get('codigo'))
+
+
+def _attendance_counts(participants: list[dict]):
+    """Cuenta estados de asistencia únicamente de participantes vigentes."""
+    counts = {}
+    for part in participants:
+        if not part.get('activo') or part.get('deleted_at'):
+            continue
+        state = _attendance_state(part)
+        if state:
+            counts[state] = counts.get(state, 0) + 1
+    return counts
+
+
+def _por_reasignar(item: dict, participantes: list[dict]) -> bool:
+    """Detecta una instancia pendiente cuyo único participante vigente la rechazó."""
+    activos = [p for p in participantes if p.get("activo") and not p.get("deleted_at")]
+    return bool(item.get("activo") and (item.get("estado") or {}).get("codigo") == "PENDIENTE"
+                and len(activos) == 1 and (activos[0].get("estado") or {}).get("codigo") == "RECHAZADA")
 
 
 ASISTENCIA_SELECT = """
@@ -254,6 +428,14 @@ def _normalizar_asistencia_db(
 # ============================================================
 
 
+def _validar_error_solapamiento(exc: Exception) -> None:
+    if isinstance(exc, APIError) and exc.message == "ASSIGNMENT_SCHEDULE_CONFLICT":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Uno de los participantes ya tiene otra instancia asignada en ese horario.",
+        ) from exc
+
+
 def _usuario_tiene_permiso(
     supabase,
     *,
@@ -261,7 +443,7 @@ def _usuario_tiene_permiso(
     permission_code: str,
 ) -> bool:
     """
-    Comprueba si un rol posee un permiso determinado.
+    Comprueba si un rol posee un permiso activo determinado.
     """
 
     response = (
@@ -270,7 +452,7 @@ def _usuario_tiene_permiso(
             """
             id,
             rol_permiso!inner(
-                permisos!inner(codigo)
+                permisos!inner(codigo,activo)
             )
             """
         )
@@ -279,6 +461,7 @@ def _usuario_tiene_permiso(
             "rol_permiso.permisos.codigo",
             permission_code,
         )
+        .eq("rol_permiso.permisos.activo", True)
         .limit(1)
         .execute()
     )
@@ -380,7 +563,7 @@ def _obtener_codigo_estado_asignacion(
 
     if not response.data:
         raise RuntimeError(
-            "El estado de la asignación no existe."
+            "El estado de la instancia no existe."
         )
 
     return response.data[0]["codigo"]
@@ -481,49 +664,6 @@ def _validar_curso_colegio(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="El curso no pertenece al colegio seleccionado.",
-        )
-
-
-def _validar_sala_colegio(
-    supabase,
-    *,
-    sala_id: UUID,
-    colegio_id: UUID,
-) -> None:
-    """
-    Valida que la sala exista, esté activa
-    y pertenezca al colegio.
-    """
-
-    response = (
-        supabase.table("salas")
-        .select("id,colegio_id,activo,deleted_at")
-        .eq("id", str(sala_id))
-        .limit(1)
-        .execute()
-    )
-
-    if not response.data:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="La sala seleccionada no existe.",
-        )
-
-    sala = response.data[0]
-
-    if (
-        sala.get("deleted_at") is not None
-        or sala.get("activo") is not True
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="La sala seleccionada no está disponible.",
-        )
-
-    if sala["colegio_id"] != str(colegio_id):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="La sala no pertenece al colegio seleccionado.",
         )
 
 
@@ -661,9 +801,10 @@ def _validar_participantes(
     supabase,
     *,
     payload: AsignacionCreate,
+    coordinador_responsable: UUID | None = None,
 ) -> None:
     """
-    Valida participantes de una asignación nueva.
+    Valida participantes de una instancia nueva.
     """
 
     for participante in payload.participantes:
@@ -718,6 +859,19 @@ def _validar_participantes(
                     "Uno de los usuarios seleccionados "
                     "no puede ser participante."
                 ),
+            )
+
+        if coordinador_responsable is not None and payload.colegio_id is not None:
+            if rol != "MONITOR":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Selecciona un monitor asignado al coordinador responsable de este colegio.",
+                )
+            _validar_monitor_coordinador(
+                supabase,
+                coordinador_id=coordinador_responsable,
+                colegio_id=payload.colegio_id,
+                monitor_id=participante.usuario_id,
             )
 
         tipo_response = (
@@ -851,7 +1005,7 @@ def _validar_contactos(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=(
                         "Todos los profesores/contactos deben "
-                        "pertenecer al colegio de la asignación."
+                        "pertenecer al colegio de la instancia."
                     ),
                 )
 
@@ -884,7 +1038,6 @@ def _validar_campos_tipo_actividad(
         if (
             payload.colegio_id is None
             or payload.curso_colegio_id is None
-            or payload.sala_id is None
             or payload.ramo_id is None
             or payload.espacio_reflexion_id is None
         ):
@@ -892,7 +1045,7 @@ def _validar_campos_tipo_actividad(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=(
                     "ESPACIO_REFLEXION requiere colegio, curso, "
-                    "sala, ramo y espacio de reflexión."
+                    "ramo y espacio de reflexión."
                 ),
             )
 
@@ -919,11 +1072,6 @@ def _validar_campos_tipo_actividad(
             colegio_id=payload.colegio_id,
         )
 
-        _validar_sala_colegio(
-            supabase,
-            sala_id=payload.sala_id,
-            colegio_id=payload.colegio_id,
-        )
 
         _validar_ramo_activo(
             supabase,
@@ -940,7 +1088,6 @@ def _validar_campos_tipo_actividad(
         if (
             payload.colegio_id is None
             or payload.curso_colegio_id is None
-            or payload.sala_id is None
             or payload.ramo_id is None
             or payload.espacio_encuentro_id is None
         ):
@@ -948,7 +1095,7 @@ def _validar_campos_tipo_actividad(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=(
                     "ESPACIO_ENCUENTRO requiere colegio, curso, "
-                    "sala, ramo y espacio de encuentro."
+                    "ramo y espacio de encuentro."
                 ),
             )
 
@@ -975,11 +1122,6 @@ def _validar_campos_tipo_actividad(
             colegio_id=payload.colegio_id,
         )
 
-        _validar_sala_colegio(
-            supabase,
-            sala_id=payload.sala_id,
-            colegio_id=payload.colegio_id,
-        )
 
         _validar_ramo_activo(
             supabase,
@@ -1025,12 +1167,6 @@ def _validar_campos_tipo_actividad(
                 colegio_id=payload.colegio_id,
             )
 
-        if payload.sala_id is not None:
-            _validar_sala_colegio(
-                supabase,
-                sala_id=payload.sala_id,
-                colegio_id=payload.colegio_id,
-            )
 
     elif tipo_codigo in {
         "CAPACITACION",
@@ -1047,7 +1183,6 @@ def _validar_campos_tipo_actividad(
             for value in (
                 payload.colegio_id,
                 payload.curso_colegio_id,
-                payload.sala_id,
                 payload.ramo_id,
                 payload.espacio_reflexion_id,
                 payload.espacio_encuentro_id,
@@ -1084,7 +1219,7 @@ def _obtener_detalle_asignacion(
 
     response = (
         supabase.table("asignaciones")
-        .select(ASIGNACION_SELECT)
+        .select(ASIGNACION_SELECT + ",curso:cursos_colegio!curso_colegio_id(nombre_mostrado),estado:estados_asignacion!estado_id(codigo)")
         .eq("id", str(asignacion_id))
         .is_("deleted_at", "null")
         .limit(1)
@@ -1094,12 +1229,12 @@ def _obtener_detalle_asignacion(
     if not response.data:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="La asignación no existe.",
+            detail="La instancia no existe.",
         )
 
     participantes_response = (
         supabase.table("asignacion_participantes")
-        .select(PARTICIPANTE_SELECT)
+        .select(PARTICIPANTE_DETALLE_SELECT)
         .eq("asignacion_id", str(asignacion_id))
         .eq("activo", True)
         .is_("deleted_at", "null")
@@ -1113,11 +1248,20 @@ def _obtener_detalle_asignacion(
         .execute()
     )
 
+    base = response.data[0]
+    participants = participantes_response.data or []
+    coordination_seed = [{**base, "participaciones": participants}]
+    coordinadores = _coordinadores_por_instancias(supabase, coordination_seed).get(str(asignacion_id), [])
+
     return AsignacionDetail.model_validate(
         {
-            **response.data[0],
+            **base,
+            "por_reasignar": _por_reasignar(base, participants),
+            "monitores": _monitores_referencia(participants),
+            "coordinadores": coordinadores,
+            "curso_nombre": (base.get("curso") or {}).get("nombre_mostrado"),
             "participantes": [
-                ParticipanteSummary.model_validate(item)
+                ParticipanteSummary.model_validate(_participante_detalle(item))
                 for item in (participantes_response.data or [])
             ],
             "contactos": [
@@ -1139,7 +1283,7 @@ def _obtener_asignaciones_monitor(
     usuario_id: UUID,
 ) -> list[str]:
     """
-    Obtiene asignaciones donde participa Monitor.
+    Obtiene instancias donde participa Monitor.
     """
 
     response = (
@@ -1164,7 +1308,7 @@ def _validar_acceso_monitor_asignacion(
     usuario_id: UUID,
 ) -> None:
     """
-    Valida acceso de Monitor a asignación.
+    Valida acceso de Monitor a instancia.
     """
 
     response = (
@@ -1181,12 +1325,275 @@ def _validar_acceso_monitor_asignacion(
     if not response.data:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="No posee acceso a esta asignación.",
+            detail="No posee acceso a esta instancia.",
         )
 
 
 # ============================================================
-# HELPERS PATCH ASIGNACIÓN
+# SCOPE COORDINADOR
+# ============================================================
+
+AVISO_CREACION_COORDINADOR = (
+    "Contacta a tu Directiva para que te asigne un colegio con al menos un monitor activo."
+)
+
+
+def _scope_coordinador(supabase, *, coordinador_id: UUID) -> dict[str, set[str]]:
+    """Devuelve los monitores visibles del coordinador agrupados por colegio."""
+
+    colegios_response = (
+        supabase.table("usuario_colegio")
+        .select("colegio_id")
+        .eq("usuario_id", str(coordinador_id))
+        .eq("activo", True)
+        .execute()
+    )
+    colegios_relacionados = {str(item["colegio_id"]) for item in (colegios_response.data or [])}
+    if not colegios_relacionados:
+        return {}
+
+    colegios_response = (
+        supabase.table("colegios")
+        .select("id")
+        .in_("id", sorted(colegios_relacionados))
+        .eq("activo", True)
+        .is_("deleted_at", "null")
+        .execute()
+    )
+    colegios = {str(item["id"]) for item in (colegios_response.data or [])}
+    if not colegios:
+        return {}
+
+    relaciones = (
+        supabase.table("coordinador_monitor_colegio")
+        .select("colegio_id,monitor_id")
+        .eq("coordinador_id", str(coordinador_id))
+        .eq("activo", True)
+        .in_("colegio_id", sorted(colegios))
+        .execute()
+    )
+
+    monitor_ids = sorted({str(item["monitor_id"]) for item in (relaciones.data or [])})
+    if not monitor_ids:
+        return {}
+
+    monitores_response = (
+        supabase.table("usuarios")
+        .select("id,roles(codigo)")
+        .in_("id", monitor_ids)
+        .eq("activo", True)
+        .is_("deleted_at", "null")
+        .execute()
+    )
+    monitores_activos = {
+        str(item["id"])
+        for item in (monitores_response.data or [])
+        if (item.get("roles") or {}).get("codigo") == "MONITOR"
+    }
+
+    scope: dict[str, set[str]] = {}
+    for item in relaciones.data or []:
+        monitor_id = str(item["monitor_id"])
+        if monitor_id not in monitores_activos:
+            continue
+        colegio_id = str(item["colegio_id"])
+        scope.setdefault(colegio_id, set()).add(monitor_id)
+    return scope
+
+
+def _obtener_asignaciones_coordinador(
+    supabase,
+    *,
+    coordinador_id: UUID,
+) -> list[str]:
+    """Lista instancias cuyo responsable es el coordinador; conserva fallback histórico."""
+    directas = (
+        supabase.table("asignaciones")
+        .select("id")
+        .eq("coordinador_id", str(coordinador_id))
+        .is_("deleted_at", "null")
+        .execute()
+        .data or []
+    )
+    visibles = {str(item["id"]) for item in directas}
+
+    # Compatibilidad histórica: instancias previas a 061 pueden no tener
+    # coordinador_id. Solo esas se resuelven por colegio + monitor.
+    scope = _scope_coordinador(supabase, coordinador_id=coordinador_id)
+    if not scope:
+        return sorted(visibles)
+
+    asignaciones = (
+        supabase.table("asignaciones")
+        .select("id,colegio_id")
+        .is_("coordinador_id", "null")
+        .in_("colegio_id", sorted(scope))
+        .is_("deleted_at", "null")
+        .execute()
+        .data or []
+    )
+    asignacion_colegio = {
+        str(item["id"]): str(item["colegio_id"])
+        for item in asignaciones
+        if item.get("colegio_id") is not None
+    }
+    if not asignacion_colegio:
+        return sorted(visibles)
+
+    monitores = sorted({monitor for ids in scope.values() for monitor in ids})
+    if not monitores:
+        return sorted(visibles)
+
+    participantes = (
+        supabase.table("asignacion_participantes")
+        .select("asignacion_id,usuario_id")
+        .in_("asignacion_id", sorted(asignacion_colegio))
+        .in_("usuario_id", monitores)
+        .eq("activo", True)
+        .is_("deleted_at", "null")
+        .execute()
+        .data or []
+    )
+    for item in participantes:
+        asignacion_id = str(item["asignacion_id"])
+        colegio_id = asignacion_colegio.get(asignacion_id)
+        if colegio_id and str(item["usuario_id"]) in scope.get(colegio_id, set()):
+            visibles.add(asignacion_id)
+    return sorted(visibles)
+
+
+def _validar_acceso_coordinador_asignacion(
+    supabase,
+    *,
+    asignacion_id: UUID,
+    coordinador_id: UUID,
+) -> None:
+    """Impide que un coordinador consulte o administre instancias fuera de su alcance."""
+
+    if str(asignacion_id) not in set(
+        _obtener_asignaciones_coordinador(supabase, coordinador_id=coordinador_id)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="No posee acceso a esta instancia según sus colegios y monitores asignados.",
+        )
+
+
+def _validar_colegio_coordinador(
+    supabase,
+    *,
+    coordinador_id: UUID,
+    colegio_id: UUID,
+) -> None:
+    """Valida que el coordinador esté asignado activamente al colegio."""
+
+    response = (
+        supabase.table("usuario_colegio")
+        .select("id")
+        .eq("usuario_id", str(coordinador_id))
+        .eq("colegio_id", str(colegio_id))
+        .eq("activo", True)
+        .limit(1)
+        .execute()
+    )
+    colegio_response = (
+        supabase.table("colegios")
+        .select("id")
+        .eq("id", str(colegio_id))
+        .eq("activo", True)
+        .is_("deleted_at", "null")
+        .limit(1)
+        .execute()
+    )
+    if not response.data or not colegio_response.data:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="No puede operar sobre un colegio al que no está asignado.",
+        )
+
+
+def _validar_monitor_coordinador(
+    supabase,
+    *,
+    coordinador_id: UUID,
+    colegio_id: UUID,
+    monitor_id: UUID,
+) -> None:
+    """Valida que el monitor pertenezca al coordinador en ese colegio."""
+
+    response = (
+        supabase.table("coordinador_monitor_colegio")
+        .select("id")
+        .eq("coordinador_id", str(coordinador_id))
+        .eq("colegio_id", str(colegio_id))
+        .eq("monitor_id", str(monitor_id))
+        .eq("activo", True)
+        .limit(1)
+        .execute()
+    )
+    if not response.data:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="El monitor seleccionado no está asignado a este coordinador en el colegio.",
+        )
+
+
+def _validar_participantes_edicion_coordinador(
+    supabase,
+    *,
+    coordinador_id: UUID,
+    colegio_id: UUID | None,
+    participantes: list,
+) -> None:
+    """
+    Restringe la edición de participantes de un Coordinador a su propio
+    alcance operativo. Puede mantenerse a sí mismo como participante y solo
+    puede seleccionar monitores asociados a él dentro del colegio de la
+    instancia.
+    """
+
+    if colegio_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="El coordinador solo puede editar participantes en instancias asociadas a uno de sus colegios.",
+        )
+
+    _validar_colegio_coordinador(
+        supabase,
+        coordinador_id=coordinador_id,
+        colegio_id=colegio_id,
+    )
+
+    for participante in participantes:
+        if str(participante.usuario_id) == str(coordinador_id):
+            continue
+
+        usuario = (
+            supabase.table("usuarios")
+            .select("id,roles!inner(codigo)")
+            .eq("id", str(participante.usuario_id))
+            .eq("activo", True)
+            .is_("deleted_at", "null")
+            .limit(1)
+            .execute()
+        )
+        role_code = (usuario.data[0].get("roles") or {}).get("codigo") if usuario.data else None
+        if role_code != "MONITOR":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Un coordinador solo puede asignarse a sí mismo o a monitores bajo su coordinación.",
+            )
+
+        _validar_monitor_coordinador(
+            supabase,
+            coordinador_id=coordinador_id,
+            colegio_id=colegio_id,
+            monitor_id=participante.usuario_id,
+        )
+
+
+# ============================================================
+# HELPERS PATCH INSTANCIA
 # ============================================================
 
 
@@ -1271,7 +1678,7 @@ def _validar_estado_asignacion_resultante(
         primer_error = exc.errors()[0]
         mensaje = primer_error.get(
             "msg",
-            "Datos inválidos para la asignación.",
+            "Datos inválidos para la instancia.",
         )
 
         if mensaje.startswith("Value error, "):
@@ -1321,17 +1728,17 @@ def _validar_reglas_edicion_asignacion(
         estado_id=asignacion_actual.estado_id,
     )
 
-    if estado_codigo in {
-        "CANCELADA",
-        "NO_REALIZADA",
-    }:
+    if estado_codigo == "CANCELADA":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
-                f"Una asignación {estado_codigo} no puede modificarse "
+                "Una instancia CANCELADA no puede modificarse "
                 "mediante el flujo normal."
             ),
         )
+
+    # NO_REALIZADA admite correcciones administrativas. La RPC completa
+    # conserva ese estado y evita generar nuevas invitaciones.
 
     if not payload.model_fields_set:
         raise HTTPException(
@@ -1345,7 +1752,6 @@ def _validar_reglas_edicion_asignacion(
         if nuevo_colegio != asignacion_actual.colegio_id:
             campos_requeridos = {
                 "curso_colegio_id",
-                "sala_id",
                 "contactos",
             }
 
@@ -1358,7 +1764,7 @@ def _validar_reglas_edicion_asignacion(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=(
                         "Al cambiar el colegio debe volver a informar "
-                        "curso_colegio_id, sala_id y contactos. Faltan: "
+                        "curso_colegio_id y contactos. Faltan: "
                         + ", ".join(sorted(faltantes))
                         + "."
                     ),
@@ -1476,7 +1882,7 @@ def _obtener_asistencia_actualizada(
     "",
     response_model=list[AsignacionListItem],
 )
-async def listar_asignaciones(
+def listar_asignaciones(
     tipo_actividad_id: UUID | None = None,
     colegio_id: UUID | None = None,
     estado_id: UUID | None = None,
@@ -1488,7 +1894,7 @@ async def listar_asignaciones(
     ),
 ) -> list[AsignacionListItem]:
     """
-    Lista asignaciones visibles para el usuario.
+    Lista instancias visibles para el usuario.
     """
 
     supabase = get_supabase_client()
@@ -1496,7 +1902,7 @@ async def listar_asignaciones(
     try:
         query = (
             supabase.table("asignaciones")
-            .select(ASIGNACION_SELECT)
+            .select(ASIGNACION_SELECT + ",curso:cursos_colegio!curso_colegio_id(nombre_mostrado),estado:estados_asignacion!estado_id(codigo),participaciones:asignacion_participantes(activo,deleted_at,usuario_id,usuario:usuarios!usuario_id(id,nombres,apellido_paterno,apellido_materno,roles(codigo)),asistencia:asistencias_asignacion(estado),estado:estados_participacion!estado_participacion_id(codigo))")
             .is_("deleted_at", "null")
         )
 
@@ -1504,6 +1910,17 @@ async def listar_asignaciones(
             ids = _obtener_asignaciones_monitor(
                 supabase,
                 usuario_id=current_user.id,
+            )
+
+            if not ids:
+                return []
+
+            query = query.in_("id", ids)
+
+        elif current_user.role_code == "COORDINADOR":
+            ids = _obtener_asignaciones_coordinador(
+                supabase,
+                coordinador_id=current_user.id,
             )
 
             if not ids:
@@ -1554,9 +1971,13 @@ async def listar_asignaciones(
             .execute()
         )
 
+        rows = response.data or []
+        coordinadores = _coordinadores_por_instancias(supabase, rows)
         return [
-            AsignacionListItem.model_validate(item)
-            for item in (response.data or [])
+            AsignacionListItem.model_validate(
+                _enriquecer_item_listado(item, coordinadores.get(str(item["id"]), []))
+            )
+            for item in rows
         ]
 
     except HTTPException:
@@ -1565,7 +1986,7 @@ async def listar_asignaciones(
     except Exception:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="No fue posible obtener las asignaciones.",
+            detail="No fue posible obtener las instancias.",
         )
 
 
@@ -1574,18 +1995,34 @@ async def listar_asignaciones(
 # ============================================================
 
 
+@router.get("/resumen")
+def resumen_asignaciones(current_user: AuthenticatedUser = Depends(require_permission("VIEW_ASSIGNMENTS"))):
+    """Carga administrativa en una petición autenticada, sin repetir identidad/permisos."""
+    from app.api.asignacion_catalogos import listar_catalogos_asignaciones
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        listado = executor.submit(listar_asignaciones, current_user=current_user)
+        catalogos = executor.submit(listar_catalogos_asignaciones, current_user)
+        items, opciones = listado.result(), catalogos.result()
+    return {
+        "items": items,
+        "catalogos": opciones,
+        "permissions": sorted(current_user.effective_permissions),
+    }
+
+
 @router.get(
     "/{asignacion_id}",
     response_model=AsignacionDetail,
 )
-async def obtener_asignacion(
+def obtener_asignacion(
     asignacion_id: UUID,
     current_user: AuthenticatedUser = Depends(
         require_permission("VIEW_ASSIGNMENTS")
     ),
 ) -> AsignacionDetail:
     """
-    Obtiene detalle de una asignación.
+    Obtiene detalle de una instancia.
     """
 
     supabase = get_supabase_client()
@@ -1603,7 +2040,7 @@ async def obtener_asignacion(
         if not response.data:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="La asignación no existe.",
+                detail="La instancia no existe.",
             )
 
         if current_user.role_code == "MONITOR":
@@ -1611,6 +2048,12 @@ async def obtener_asignacion(
                 supabase,
                 asignacion_id=asignacion_id,
                 usuario_id=current_user.id,
+            )
+        elif current_user.role_code == "COORDINADOR":
+            _validar_acceso_coordinador_asignacion(
+                supabase,
+                asignacion_id=asignacion_id,
+                coordinador_id=current_user.id,
             )
 
         return _obtener_detalle_asignacion(
@@ -1624,12 +2067,12 @@ async def obtener_asignacion(
     except Exception:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="No fue posible obtener la asignación.",
+            detail="No fue posible obtener la instancia.",
         )
 
 
 # ============================================================
-# PATCH - ACTUALIZAR ASIGNACIÓN
+# PATCH - ACTUALIZAR INSTANCIA
 # ============================================================
 
 
@@ -1637,7 +2080,7 @@ async def obtener_asignacion(
     "/{asignacion_id}",
     response_model=AsignacionDetail,
 )
-async def actualizar_asignacion(
+def actualizar_asignacion(
     request: Request,
     asignacion_id: UUID,
     payload: AsignacionUpdate,
@@ -1646,11 +2089,11 @@ async def actualizar_asignacion(
     ),
 ) -> AsignacionDetail:
     """
-    Actualiza una asignación de forma atómica.
+    Actualiza una instancia de forma atómica.
 
     El backend conserva las validaciones funcionales existentes y PostgreSQL
     ejecuta dentro de una única transacción:
-    - actualización parcial de la asignación;
+    - actualización parcial de la instancia;
     - reemplazo completo de contactos cuando fueron enviados;
     - auditoría UPDATE_ASSIGNMENT.
 
@@ -1665,6 +2108,34 @@ async def actualizar_asignacion(
             supabase,
             asignacion_id=asignacion_id,
         )
+
+        if current_user.role_code == "COORDINADOR":
+            _validar_acceso_coordinador_asignacion(
+                supabase,
+                asignacion_id=asignacion_id,
+                coordinador_id=current_user.id,
+            )
+            if (
+                "colegio_id" in payload.model_fields_set
+                and payload.colegio_id is not None
+                and str(payload.colegio_id) != str(asignacion_actual.colegio_id)
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Un coordinador no puede mover una instancia entre colegios.",
+                )
+
+        target_colegio = payload.colegio_id if "colegio_id" in payload.model_fields_set else asignacion_actual.colegio_id
+        requested_coordinator = payload.coordinador_id if "coordinador_id" in payload.model_fields_set else asignacion_actual.coordinador_id
+        coordinador_responsable = _resolver_coordinador_responsable(
+            supabase,
+            colegio_id=target_colegio,
+            coordinador_id=requested_coordinator,
+            actor=current_user,
+        )
+        if coordinador_responsable != asignacion_actual.coordinador_id or "coordinador_id" in payload.model_fields_set:
+            payload.coordinador_id = coordinador_responsable
+            payload.model_fields_set.add("coordinador_id")
 
         _validar_reglas_edicion_asignacion(
             supabase,
@@ -1681,6 +2152,18 @@ async def actualizar_asignacion(
             supabase,
             estado_resultante=estado_resultante,
         )
+        _validar_participantes(
+            supabase,
+            payload=payload_validado,
+        )
+
+        if current_user.role_code == "COORDINADOR" and "participantes" in payload.model_fields_set:
+            _validar_participantes_edicion_coordinador(
+                supabase,
+                coordinador_id=current_user.id,
+                colegio_id=target_colegio,
+                participantes=payload_validado.participantes,
+            )
 
         request_id_raw = getattr(
             request.state,
@@ -1701,15 +2184,15 @@ async def actualizar_asignacion(
 
         campos_uuid = {
             "colegio_id",
+            "coordinador_id",
             "curso_colegio_id",
-            "sala_id",
             "ramo_id",
             "espacio_reflexion_id",
             "espacio_encuentro_id",
         }
 
         for campo in payload.model_fields_set:
-            if campo == "contactos":
+            if campo in {"contactos", "participantes"}:
                 continue
 
             valor = getattr(payload, campo)
@@ -1752,17 +2235,34 @@ async def actualizar_asignacion(
             else []
         )
 
+        reemplazar_participantes = (
+            "participantes" in payload.model_fields_set
+        )
+        participantes = (
+            [
+                {
+                    "usuario_id": str(participante.usuario_id),
+                    "tipo_participacion_id": str(participante.tipo_participacion_id),
+                }
+                for participante in payload_validado.participantes
+            ]
+            if reemplazar_participantes
+            else []
+        )
+
         campos_modificados = sorted(
             payload.model_fields_set
         )
 
         response = supabase.rpc(
-            "actualizar_asignacion_atomica",
+            "actualizar_asignacion_completa_atomica",
             {
                 "p_asignacion_id": str(asignacion_id),
                 "p_cambios": cambios,
                 "p_reemplazar_contactos": reemplazar_contactos,
                 "p_contactos": contactos,
+                "p_reemplazar_participantes": reemplazar_participantes,
+                "p_participantes": participantes,
                 "p_expected_updated_at": (
                     asignacion_actual.updated_at.isoformat()
                 ),
@@ -1794,31 +2294,55 @@ async def actualizar_asignacion(
             if error_code == "ASSIGNMENT_NOT_FOUND":
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail="La asignación no existe.",
+                    detail="La instancia no existe.",
                 )
 
             if error_code == "ASSIGNMENT_INACTIVE":
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail="La asignación se encuentra inactiva.",
+                    detail="La instancia se encuentra inactiva.",
                 )
 
             if error_code == "ASSIGNMENT_CLOSED":
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
-                        "La asignación no puede modificarse "
+                        "La instancia no puede modificarse "
                         "mediante el flujo normal."
                     ),
+                )
+
+            if error_code == "INVALID_PARTICIPANTS":
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="La selección de participantes no es válida.",
+                )
+
+            if error_code == "PARTICIPANT_UPDATE_FAILED":
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="No fue posible aplicar todos los cambios de participantes. Vuelva a cargar la instancia.",
                 )
 
             if error_code == "ASSIGNMENT_CHANGED":
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
-                        "La asignación cambió antes de completar "
+                        "La instancia cambió antes de completar "
                         "la actualización. Vuelva a cargarla."
                     ),
+                )
+
+            if error_code == "COORDINATOR_REQUIRED":
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Este colegio tiene más de un coordinador. Selecciona el coordinador responsable de la instancia.",
+                )
+
+            if error_code == "INVALID_COORDINATOR":
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="El coordinador seleccionado no está asignado activamente al colegio.",
                 )
 
             if error_code in {
@@ -1828,12 +2352,12 @@ async def actualizar_asignacion(
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail=(
-                        "No posee permiso para actualizar asignaciones."
+                        "No posee permiso para actualizar instancias."
                     ),
                 )
 
             raise RuntimeError(
-                "La RPC no pudo actualizar la asignación."
+                "La RPC no pudo actualizar la instancia."
             )
 
         return _obtener_detalle_asignacion(
@@ -1844,16 +2368,31 @@ async def actualizar_asignacion(
     except HTTPException:
         raise
 
-    except Exception:
+    except Exception as exc:
+        _validar_error_solapamiento(exc)
+        if isinstance(exc, APIError) and exc.code == "PGRST202" and "actualizar_asignacion_completa_atomica" in str(exc):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="La función de edición no está disponible en la base de datos. Aplica la migración 063 en Supabase.",
+            ) from exc
+        if "ASSIGNMENT_RECONFIRMATION_UNAVAILABLE" in str(exc):
+            raise HTTPException(409, "Solo se pueden cambiar las condiciones de actividades futuras y abiertas, sin asistencia informada.") from exc
+        if "ASSIGNMENT_ACADEMIC_UNAVAILABLE" in str(exc):
+            raise HTTPException(409, "La asignatura o el espacio no está disponible para el nivel del curso. Actualiza las opciones.") from exc
+        if "ASSIGNMENT_RESOURCE_UNAVAILABLE" in str(exc):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="El colegio, curso o contacto no está disponible o no pertenece al contexto escolar.",
+            )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="No fue posible actualizar la asignación.",
+            detail="No fue posible actualizar la instancia.",
         )
 
 
 
 # ============================================================
-# POST - CANCELAR ASIGNACIÓN
+# POST - CANCELAR INSTANCIA
 # ============================================================
 
 
@@ -1861,7 +2400,7 @@ async def actualizar_asignacion(
     "/{asignacion_id}/cancelar",
     response_model=AsignacionDetail,
 )
-async def cancelar_asignacion(
+def cancelar_asignacion(
     request: Request,
     asignacion_id: UUID,
     payload: AsignacionCancelacionRequest,
@@ -1870,7 +2409,7 @@ async def cancelar_asignacion(
     ),
 ) -> AsignacionDetail:
     """
-    Cancela una asignación PENDIENTE o CONFIRMADA de forma atómica.
+    Cancela una instancia PENDIENTE o CONFIRMADA de forma atómica.
 
     REGLAS:
     - SUPERADMIN, DIRECTIVA y COORDINADOR pueden cancelar porque poseen
@@ -1888,6 +2427,13 @@ async def cancelar_asignacion(
     supabase = get_supabase_client()
 
     try:
+        if current_user.role_code == "COORDINADOR":
+            _validar_acceso_coordinador_asignacion(
+                supabase,
+                asignacion_id=asignacion_id,
+                coordinador_id=current_user.id,
+            )
+
         request_id_raw = getattr(
             request.state,
             "request_id",
@@ -1931,20 +2477,20 @@ async def cancelar_asignacion(
             if error_code == "NOT_FOUND":
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail="La asignación no existe.",
+                    detail="La instancia no existe.",
                 )
 
             if error_code == "INACTIVE":
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail="La asignación se encuentra inactiva.",
+                    detail="La instancia se encuentra inactiva.",
                 )
 
             if error_code == "INVALID_STATE":
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
-                        "Solo se pueden cancelar asignaciones "
+                        "Solo se pueden cancelar instancias "
                         "PENDIENTES o CONFIRMADAS."
                     ),
                 )
@@ -1973,12 +2519,12 @@ async def cancelar_asignacion(
     except Exception:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="No fue posible cancelar la asignación.",
+            detail="No fue posible cancelar la instancia.",
         )
 
 
 # ============================================================
-# POST - REABRIR ASIGNACIÓN
+# POST - REABRIR INSTANCIA
 # ============================================================
 
 
@@ -1986,7 +2532,7 @@ async def cancelar_asignacion(
     "/{asignacion_id}/reabrir",
     response_model=AsignacionDetail,
 )
-async def reabrir_asignacion(
+def reabrir_asignacion(
     request: Request,
     asignacion_id: UUID,
     current_user: AuthenticatedUser = Depends(
@@ -1994,17 +2540,17 @@ async def reabrir_asignacion(
     ),
 ) -> AsignacionDetail:
     """
-    Reabre una asignación CANCELADA de forma atómica.
+    Reabre una instancia CANCELADA de forma atómica.
 
     REGLAS:
     - solo SUPERADMIN y DIRECTIVA pueden ejecutar esta operación;
-    - la asignación debe estar CANCELADA;
+    - la instancia debe estar CANCELADA;
     - se restaura exactamente el estado anterior registrado en la
       cancelación más reciente: PENDIENTE o CONFIRMADA;
     - estado, historial y auditoría se escriben dentro de una única
       transacción PostgreSQL mediante RPC.
 
-    La RPC repite la validación del rol y bloquea la fila de asignación
+    La RPC repite la validación del rol y bloquea la fila de instancia
     para impedir reaperturas concurrentes o estados parciales.
     """
 
@@ -2019,7 +2565,7 @@ async def reabrir_asignacion(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=(
                     "Solo SUPERADMIN o DIRECTIVA pueden "
-                    "reabrir una asignación cancelada."
+                    "reabrir una instancia cancelada."
                 ),
             )
 
@@ -2065,20 +2611,20 @@ async def reabrir_asignacion(
             if error_code == "NOT_FOUND":
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail="La asignación no existe.",
+                    detail="La instancia no existe.",
                 )
 
             if error_code == "INACTIVE":
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail="La asignación se encuentra inactiva.",
+                    detail="La instancia se encuentra inactiva.",
                 )
 
             if error_code == "INVALID_STATE":
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
-                        "Solo se puede reabrir una asignación "
+                        "Solo se puede reabrir una instancia "
                         "en estado CANCELADA."
                     ),
                 )
@@ -2088,7 +2634,7 @@ async def reabrir_asignacion(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
                         "No existe historial de cancelación suficiente "
-                        "para reabrir la asignación."
+                        "para reabrir la instancia."
                     ),
                 )
 
@@ -2112,7 +2658,7 @@ async def reabrir_asignacion(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail=(
                         "Solo SUPERADMIN o DIRECTIVA pueden "
-                        "reabrir una asignación cancelada."
+                        "reabrir una instancia cancelada."
                     ),
                 )
 
@@ -2128,10 +2674,18 @@ async def reabrir_asignacion(
     except HTTPException:
         raise
 
-    except Exception:
+    except Exception as exc:
+        _validar_error_solapamiento(exc)
+        if "ASSIGNMENT_ACADEMIC_UNAVAILABLE" in str(exc):
+            raise HTTPException(409, "La asignatura o el espacio no está disponible para el nivel del curso. Actualiza las opciones.") from exc
+        if "ASSIGNMENT_RESOURCE_UNAVAILABLE" in str(exc):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="El colegio, curso o contacto no está disponible o no pertenece al contexto escolar.",
+            )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="No fue posible reabrir la asignación.",
+            detail="No fue posible reabrir la instancia.",
         )
 
 
@@ -2145,7 +2699,7 @@ async def reabrir_asignacion(
     response_model=ParticipanteSummary,
     status_code=status.HTTP_201_CREATED,
 )
-async def agregar_participante(
+def agregar_participante(
     request: Request,
     asignacion_id: UUID,
     payload: ParticipanteCreate,
@@ -2154,11 +2708,11 @@ async def agregar_participante(
     ),
 ) -> ParticipanteSummary:
     """
-    Agrega un participante a una asignación de forma atómica.
+    Agrega un participante a una instancia de forma atómica.
 
     PostgreSQL ejecuta en una sola transacción:
     - validación del actor y permiso REASSIGN_ASSIGNMENT;
-    - validación de la asignación y su estado;
+    - validación de la instancia y su estado;
     - validación del usuario participante;
     - validación del tipo de participación;
     - control de participación activa duplicada;
@@ -2172,6 +2726,36 @@ async def agregar_participante(
     supabase = get_supabase_client()
 
     try:
+        if current_user.role_code == "COORDINADOR":
+            _validar_acceso_coordinador_asignacion(
+                supabase,
+                asignacion_id=asignacion_id,
+                coordinador_id=current_user.id,
+            )
+            asignacion_scope = (
+                supabase.table("asignaciones")
+                .select("colegio_id")
+                .eq("id", str(asignacion_id))
+                .single()
+                .execute()
+                .data
+            )
+            usuario_scope = (
+                supabase.table("usuarios")
+                .select("roles(codigo)")
+                .eq("id", str(payload.usuario_id))
+                .single()
+                .execute()
+                .data
+            )
+            if (usuario_scope.get("roles") or {}).get("codigo") == "MONITOR":
+                _validar_monitor_coordinador(
+                    supabase,
+                    coordinador_id=current_user.id,
+                    colegio_id=UUID(asignacion_scope["colegio_id"]),
+                    monitor_id=payload.usuario_id,
+                )
+
         request_id_raw = getattr(
             request.state,
             "request_id",
@@ -2219,13 +2803,13 @@ async def agregar_participante(
             if error_code == "ASSIGNMENT_NOT_FOUND":
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail="La asignación no existe.",
+                    detail="La instancia no existe.",
                 )
 
             if error_code == "ASSIGNMENT_INACTIVE":
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail="La asignación se encuentra inactiva.",
+                    detail="La instancia se encuentra inactiva.",
                 )
 
             if error_code == "ASSIGNMENT_CLOSED":
@@ -2233,7 +2817,7 @@ async def agregar_participante(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
                         "No se pueden modificar participantes de una "
-                        "asignación cerrada."
+                        "instancia cerrada."
                     ),
                 )
 
@@ -2272,7 +2856,7 @@ async def agregar_participante(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
                         "El usuario ya posee una participación activa "
-                        "en esta asignación."
+                        "en esta instancia."
                     ),
                 )
 
@@ -2328,7 +2912,8 @@ async def agregar_participante(
     except HTTPException:
         raise
 
-    except Exception:
+    except Exception as exc:
+        _validar_error_solapamiento(exc)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="No fue posible agregar el participante.",
@@ -2345,7 +2930,7 @@ async def agregar_participante(
     "/{asignacion_id}/participantes/{participante_id}",
     response_model=ParticipanteSummary,
 )
-async def quitar_participante(
+def quitar_participante(
     request: Request,
     asignacion_id: UUID,
     participante_id: UUID,
@@ -2357,7 +2942,7 @@ async def quitar_participante(
     Archiva un participante de forma atómica.
 
     PostgreSQL ejecuta en una sola transacción:
-    - validaciones críticas de actor, asignación y participación;
+    - validaciones críticas de actor, instancia y participación;
     - soft-delete de la participación;
     - conservación de asistencia e historial;
     - eventual transición CONFIRMADA -> PENDIENTE si se retiró el último
@@ -2368,6 +2953,13 @@ async def quitar_participante(
     supabase = get_supabase_client()
 
     try:
+        if current_user.role_code == "COORDINADOR":
+            _validar_acceso_coordinador_asignacion(
+                supabase,
+                asignacion_id=asignacion_id,
+                coordinador_id=current_user.id,
+            )
+
         request_id_raw = getattr(
             request.state,
             "request_id",
@@ -2412,13 +3004,13 @@ async def quitar_participante(
             if error_code == "ASSIGNMENT_NOT_FOUND":
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail="La asignación no existe.",
+                    detail="La instancia no existe.",
                 )
 
             if error_code == "ASSIGNMENT_INACTIVE":
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail="La asignación se encuentra inactiva.",
+                    detail="La instancia se encuentra inactiva.",
                 )
 
             if error_code == "ASSIGNMENT_CLOSED":
@@ -2426,7 +3018,7 @@ async def quitar_participante(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
                         "No se pueden modificar participantes de una "
-                        "asignación REALIZADA, CANCELADA o NO_REALIZADA."
+                        "instancia REALIZADA, CANCELADA o NO_REALIZADA."
                     ),
                 )
 
@@ -2435,7 +3027,7 @@ async def quitar_participante(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=(
                         "La participación no existe, no pertenece a esta "
-                        "asignación o ya fue archivada."
+                        "instancia o ya fue archivada."
                     ),
                 )
 
@@ -2498,7 +3090,7 @@ async def quitar_participante(
     "/{asignacion_id}/participantes/{participante_id}/tipo",
     response_model=ParticipanteSummary,
 )
-async def cambiar_tipo_participacion(
+def cambiar_tipo_participacion(
     request: Request,
     asignacion_id: UUID,
     participante_id: UUID,
@@ -2511,7 +3103,7 @@ async def cambiar_tipo_participacion(
     Cambia el tipo de participación de forma atómica.
 
     PostgreSQL ejecuta en una sola transacción:
-    - validaciones críticas de actor, asignación, usuario y tipo;
+    - validaciones críticas de actor, instancia, usuario y tipo;
     - actualización directa si la participación sigue PENDIENTE;
     - archivado y creación de una nueva PENDIENTE si ya fue respondida;
     - creación automática de asistencia para la nueva participación;
@@ -2524,6 +3116,13 @@ async def cambiar_tipo_participacion(
     supabase = get_supabase_client()
 
     try:
+        if current_user.role_code == "COORDINADOR":
+            _validar_acceso_coordinador_asignacion(
+                supabase,
+                asignacion_id=asignacion_id,
+                coordinador_id=current_user.id,
+            )
+
         request_id_raw = getattr(
             request.state,
             "request_id",
@@ -2570,13 +3169,13 @@ async def cambiar_tipo_participacion(
             if error_code == "ASSIGNMENT_NOT_FOUND":
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail="La asignación no existe.",
+                    detail="La instancia no existe.",
                 )
 
             if error_code == "ASSIGNMENT_INACTIVE":
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail="La asignación se encuentra inactiva.",
+                    detail="La instancia se encuentra inactiva.",
                 )
 
             if error_code == "ASSIGNMENT_CLOSED":
@@ -2584,7 +3183,7 @@ async def cambiar_tipo_participacion(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
                         "No se pueden modificar participantes de una "
-                        "asignación REALIZADA, CANCELADA o NO_REALIZADA."
+                        "instancia REALIZADA, CANCELADA o NO_REALIZADA."
                     ),
                 )
 
@@ -2593,7 +3192,7 @@ async def cambiar_tipo_participacion(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=(
                         "La participación no existe, no pertenece a esta "
-                        "asignación o ya fue archivada."
+                        "instancia o ya fue archivada."
                     ),
                 )
 
@@ -2602,7 +3201,7 @@ async def cambiar_tipo_participacion(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
                         "El usuario de la participación no está disponible "
-                        "para participar en asignaciones."
+                        "para participar en instancias."
                     ),
                 )
 
@@ -2695,7 +3294,7 @@ async def cambiar_tipo_participacion(
     response_model=ParticipanteSummary,
     status_code=status.HTTP_201_CREATED,
 )
-async def reasignar_participante(
+def reasignar_participante(
     request: Request,
     asignacion_id: UUID,
     participante_id: UUID,
@@ -2721,6 +3320,36 @@ async def reasignar_participante(
     supabase = get_supabase_client()
 
     try:
+        if current_user.role_code == "COORDINADOR":
+            _validar_acceso_coordinador_asignacion(
+                supabase,
+                asignacion_id=asignacion_id,
+                coordinador_id=current_user.id,
+            )
+            asignacion_scope = (
+                supabase.table("asignaciones")
+                .select("colegio_id")
+                .eq("id", str(asignacion_id))
+                .single()
+                .execute()
+                .data
+            )
+            usuario_scope = (
+                supabase.table("usuarios")
+                .select("roles(codigo)")
+                .eq("id", str(payload.nuevo_usuario_id))
+                .single()
+                .execute()
+                .data
+            )
+            if (usuario_scope.get("roles") or {}).get("codigo") == "MONITOR":
+                _validar_monitor_coordinador(
+                    supabase,
+                    coordinador_id=current_user.id,
+                    colegio_id=UUID(asignacion_scope["colegio_id"]),
+                    monitor_id=payload.nuevo_usuario_id,
+                )
+
         request_id_raw = getattr(
             request.state,
             "request_id",
@@ -2765,13 +3394,13 @@ async def reasignar_participante(
             if error_code == "ASSIGNMENT_NOT_FOUND":
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail="La asignación no existe.",
+                    detail="La instancia no existe.",
                 )
 
             if error_code == "ASSIGNMENT_INACTIVE":
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail="La asignación se encuentra inactiva.",
+                    detail="La instancia se encuentra inactiva.",
                 )
 
             if error_code == "ASSIGNMENT_CLOSED":
@@ -2779,7 +3408,7 @@ async def reasignar_participante(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
                         "No se pueden modificar participantes de una "
-                        "asignación REALIZADA, CANCELADA o NO_REALIZADA."
+                        "instancia REALIZADA, CANCELADA o NO_REALIZADA."
                     ),
                 )
 
@@ -2788,7 +3417,7 @@ async def reasignar_participante(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=(
                         "La participación no existe o no pertenece "
-                        "a esta asignación."
+                        "a esta instancia."
                     ),
                 )
 
@@ -2813,7 +3442,7 @@ async def reasignar_participante(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
                         "El rol del nuevo usuario no puede participar "
-                        "en asignaciones."
+                        "en instancias."
                     ),
                 )
 
@@ -2822,7 +3451,7 @@ async def reasignar_participante(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
                         "El usuario ya posee una participación activa "
-                        "en esta asignación."
+                        "en esta instancia."
                     ),
                 )
 
@@ -2878,15 +3507,61 @@ async def reasignar_participante(
     except HTTPException:
         raise
 
-    except Exception:
+    except Exception as exc:
+        _validar_error_solapamiento(exc)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="No fue posible reasignar el participante.",
         )
 
 
+
+def _resolver_coordinador_responsable(
+    supabase,
+    *,
+    colegio_id: UUID | None,
+    coordinador_id: UUID | None,
+    actor: AuthenticatedUser,
+) -> UUID | None:
+    """Resuelve y valida el coordinador responsable de una instancia escolar."""
+    if colegio_id is None:
+        return None
+
+    rows = (
+        supabase.table("usuario_colegio")
+        .select("usuario_id,usuario:usuarios!usuario_id(id,activo,deleted_at,roles(codigo))")
+        .eq("colegio_id", str(colegio_id))
+        .eq("activo", True)
+        .execute()
+        .data or []
+    )
+    active_ids: list[UUID] = []
+    for row in rows:
+        user = row.get("usuario") or {}
+        role = user.get("roles") or {}
+        if user.get("activo") is True and user.get("deleted_at") is None and role.get("codigo") == "COORDINADOR":
+            active_ids.append(UUID(str(row["usuario_id"])))
+
+    if actor.role_code == "COORDINADOR":
+        if actor.id not in active_ids:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No estás asignado como coordinador de este colegio.")
+        if coordinador_id is not None and coordinador_id != actor.id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Un coordinador no puede asignar la instancia a otro coordinador.")
+        return actor.id
+
+    if coordinador_id is not None:
+        if coordinador_id not in active_ids:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="El coordinador seleccionado no está asignado activamente a este colegio.")
+        return coordinador_id
+
+    if len(active_ids) == 1:
+        return active_ids[0]
+    if len(active_ids) > 1:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Este colegio tiene más de un coordinador. Selecciona el coordinador responsable de la instancia.")
+    return None
+
 # ============================================================
-# POST - CREAR ASIGNACIÓN
+# POST - CREAR INSTANCIA
 # ============================================================
 
 
@@ -2895,7 +3570,7 @@ async def reasignar_participante(
     response_model=AsignacionDetail,
     status_code=status.HTTP_201_CREATED,
 )
-async def crear_asignacion(
+def crear_asignacion(
     request: Request,
     payload: AsignacionCreate,
     current_user: AuthenticatedUser = Depends(
@@ -2903,12 +3578,12 @@ async def crear_asignacion(
     ),
 ) -> AsignacionDetail:
     """
-    Crea una asignación completa de forma atómica.
+    Crea una instancia completa de forma atómica.
 
     Las validaciones funcionales del payload se mantienen en el backend
     para conservar el contrato actual. PostgreSQL ejecuta en una sola
     transacción la creación de:
-    - asignación;
+    - instancia;
     - participantes PENDIENTES;
     - asistencias PENDIENTES generadas por trigger;
     - contactos;
@@ -2920,6 +3595,18 @@ async def crear_asignacion(
     supabase = get_supabase_client()
 
     try:
+        if current_user.role_code == "COORDINADOR":
+            scope = _scope_coordinador(supabase, coordinador_id=current_user.id)
+            if str(payload.colegio_id) not in scope:
+                raise HTTPException(403, AVISO_CREACION_COORDINADOR)
+
+        coordinador_responsable = _resolver_coordinador_responsable(
+            supabase,
+            colegio_id=payload.colegio_id,
+            coordinador_id=payload.coordinador_id,
+            actor=current_user,
+        )
+
         tipo = _obtener_tipo_actividad(
             supabase,
             tipo_actividad_id=payload.tipo_actividad_id,
@@ -2945,6 +3632,7 @@ async def crear_asignacion(
         _validar_participantes(
             supabase,
             payload=payload,
+            coordinador_responsable=coordinador_responsable if current_user.role_code in {"DIRECTIVA", "COORDINADOR"} else None,
         )
 
         _validar_contactos(
@@ -2995,16 +3683,13 @@ async def crear_asignacion(
                     if payload.colegio_id
                     else None
                 ),
+                "p_coordinador_id": (str(coordinador_responsable) if coordinador_responsable else None),
                 "p_curso_colegio_id": (
                     str(payload.curso_colegio_id)
                     if payload.curso_colegio_id
                     else None
                 ),
-                "p_sala_id": (
-                    str(payload.sala_id)
-                    if payload.sala_id
-                    else None
-                ),
+                "p_sala_id": None,
                 "p_ramo_id": (
                     str(payload.ramo_id)
                     if payload.ramo_id
@@ -3044,7 +3729,7 @@ async def crear_asignacion(
 
         if not isinstance(resultado, dict):
             raise RuntimeError(
-                "La RPC de creación de asignación devolvió "
+                "La RPC de creación de instancia devolvió "
                 "una respuesta inválida."
             )
 
@@ -3058,7 +3743,7 @@ async def crear_asignacion(
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail=(
-                        "No posee permiso para crear asignaciones."
+                        "No posee permiso para crear instancias."
                     ),
                 )
 
@@ -3067,7 +3752,7 @@ async def crear_asignacion(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                     detail=(
                         "No existe un estado PENDIENTE activo "
-                        "para asignaciones."
+                        "para instancias."
                     ),
                 )
 
@@ -3080,24 +3765,36 @@ async def crear_asignacion(
                     ),
                 )
 
+            if error_code == "COORDINATOR_REQUIRED":
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Este colegio tiene más de un coordinador. Selecciona el coordinador responsable de la instancia.",
+                )
+
+            if error_code == "INVALID_COORDINATOR":
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="El coordinador seleccionado no está asignado activamente al colegio.",
+                )
+
             if error_code == "INVALID_PARTICIPANTS":
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=(
-                        "La asignación debe incluir al menos "
+                        "La instancia debe incluir al menos "
                         "un participante válido."
                     ),
                 )
 
             raise RuntimeError(
-                "La RPC no pudo crear la asignación."
+                "La RPC no pudo crear la instancia."
             )
 
         asignacion_id = resultado.get("asignacion_id")
 
         if not asignacion_id:
             raise RuntimeError(
-                "La RPC no devolvió la asignación creada."
+                "La RPC no devolvió la instancia creada."
             )
 
         return _obtener_detalle_asignacion(
@@ -3108,10 +3805,20 @@ async def crear_asignacion(
     except HTTPException:
         raise
 
-    except Exception:
+    except Exception as exc:
+        _validar_error_solapamiento(exc)
+        if "COORDINATOR_CREATION_SCOPE_REQUIRED" in str(exc):
+            raise HTTPException(403, AVISO_CREACION_COORDINADOR) from exc
+        if "ASSIGNMENT_ACADEMIC_UNAVAILABLE" in str(exc):
+            raise HTTPException(409, "La asignatura o el espacio no está disponible para el nivel del curso. Actualiza las opciones.") from exc
+        if "ASSIGNMENT_RESOURCE_UNAVAILABLE" in str(exc):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="El colegio, curso o contacto no está disponible o no pertenece al contexto escolar.",
+            )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="No fue posible crear la asignación.",
+            detail="No fue posible crear la instancia.",
         )
 
 
@@ -3125,7 +3832,7 @@ async def crear_asignacion(
     "/{asignacion_id}/participaciones/{participante_id}/aceptar",
     response_model=ParticipanteSummary,
 )
-async def aceptar_participacion(
+def aceptar_participacion(
     request: Request,
     asignacion_id: UUID,
     participante_id: UUID,
@@ -3138,11 +3845,11 @@ async def aceptar_participacion(
 
     PostgreSQL ejecuta en una sola transacción:
     - validación del actor y del permiso ACCEPT_PARTICIPATION;
-    - validación de la asignación y de la participación;
+    - validación de la instancia y de la participación;
     - verificación de que responde el propio participante;
     - transición de la participación PENDIENTE -> ACEPTADA;
     - auditoría de la aceptación;
-    - eventual transición de la asignación PENDIENTE -> CONFIRMADA
+    - eventual transición de la instancia PENDIENTE -> CONFIRMADA
       cuando quien acepta es un RELATOR;
     - auditoría de la confirmación automática, si corresponde.
     """
@@ -3193,20 +3900,20 @@ async def aceptar_participacion(
             if error_code == "ASSIGNMENT_NOT_FOUND":
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail="La asignación no existe.",
+                    detail="La instancia no existe.",
                 )
 
             if error_code == "ASSIGNMENT_INACTIVE":
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail="La asignación se encuentra inactiva.",
+                    detail="La instancia se encuentra inactiva.",
                 )
 
             if error_code == "ASSIGNMENT_CLOSED":
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
-                        "La asignación ya no admite respuestas "
+                        "La instancia ya no admite respuestas "
                         "de participantes."
                     ),
                 )
@@ -3216,7 +3923,7 @@ async def aceptar_participacion(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=(
                         "La participación no existe o no pertenece "
-                        "a esta asignación."
+                        "a esta instancia."
                     ),
                 )
 
@@ -3286,7 +3993,7 @@ async def aceptar_participacion(
     "/{asignacion_id}/participaciones/{participante_id}/rechazar",
     response_model=ParticipanteSummary,
 )
-async def rechazar_participacion(
+def rechazar_participacion(
     request: Request,
     asignacion_id: UUID,
     participante_id: UUID,
@@ -3300,7 +4007,7 @@ async def rechazar_participacion(
 
     PostgreSQL ejecuta en una sola transacción:
     - validación del actor y permiso REJECT_PARTICIPATION;
-    - validación de asignación operativa;
+    - validación de instancia operativa;
     - validación de participación activa y PENDIENTE;
     - comprobación de que responde el propio participante;
     - actualización a RECHAZADA con motivo obligatorio;
@@ -3356,20 +4063,20 @@ async def rechazar_participacion(
             if error_code == "ASSIGNMENT_NOT_FOUND":
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail="La asignación no existe.",
+                    detail="La instancia no existe.",
                 )
 
             if error_code == "ASSIGNMENT_INACTIVE":
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail="La asignación se encuentra inactiva.",
+                    detail="La instancia se encuentra inactiva.",
                 )
 
             if error_code == "ASSIGNMENT_CLOSED":
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
-                        "La asignación ya no admite respuestas "
+                        "La instancia ya no admite respuestas "
                         "de participantes."
                     ),
                 )
@@ -3379,7 +4086,7 @@ async def rechazar_participacion(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=(
                         "La participación no existe o no pertenece "
-                        "a esta asignación."
+                        "a esta instancia."
                     ),
                 )
 
@@ -3468,7 +4175,7 @@ async def rechazar_participacion(
     response_model=ParticipanteSummary,
     status_code=status.HTTP_201_CREATED,
 )
-async def reabrir_participacion(
+def reabrir_participacion(
     request: Request,
     asignacion_id: UUID,
     participante_id: UUID,
@@ -3481,7 +4188,7 @@ async def reabrir_participacion(
     Reabre de forma atómica una participación RECHAZADA.
 
     PostgreSQL ejecuta en una sola transacción:
-    - validaciones críticas de actor, asignación y participación;
+    - validaciones críticas de actor, instancia y participación;
     - archivado de la participación rechazada;
     - creación de una nueva participación PENDIENTE para el mismo usuario;
     - creación automática de su asistencia mediante el trigger existente;
@@ -3493,6 +4200,13 @@ async def reabrir_participacion(
     supabase = get_supabase_client()
 
     try:
+        if current_user.role_code == "COORDINADOR":
+            _validar_acceso_coordinador_asignacion(
+                supabase,
+                asignacion_id=asignacion_id,
+                coordinador_id=current_user.id,
+            )
+
         request_id_raw = getattr(
             request.state,
             "request_id",
@@ -3537,13 +4251,13 @@ async def reabrir_participacion(
             if error_code == "ASSIGNMENT_NOT_FOUND":
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail="La asignación no existe.",
+                    detail="La instancia no existe.",
                 )
 
             if error_code == "ASSIGNMENT_INACTIVE":
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail="La asignación se encuentra inactiva.",
+                    detail="La instancia se encuentra inactiva.",
                 )
 
             if error_code == "ASSIGNMENT_CLOSED":
@@ -3551,7 +4265,7 @@ async def reabrir_participacion(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
                         "No se pueden modificar participantes de una "
-                        "asignación REALIZADA, CANCELADA o NO_REALIZADA."
+                        "instancia REALIZADA, CANCELADA o NO_REALIZADA."
                     ),
                 )
 
@@ -3560,7 +4274,7 @@ async def reabrir_participacion(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=(
                         "La participación no existe o no pertenece "
-                        "a esta asignación."
+                        "a esta instancia."
                     ),
                 )
 
@@ -3578,7 +4292,7 @@ async def reabrir_participacion(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
                         "El usuario de la participación no está disponible "
-                        "para participar en asignaciones."
+                        "para participar en instancias."
                     ),
                 )
 
@@ -3595,7 +4309,7 @@ async def reabrir_participacion(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
                         "El usuario ya posee otra participación activa "
-                        "en esta asignación."
+                        "en esta instancia."
                     ),
                 )
 
@@ -3670,7 +4384,7 @@ async def reabrir_participacion(
     "/{asignacion_id}/participaciones/{participante_id}/asistencia",
     response_model=AsistenciaSummary,
 )
-async def registrar_asistencia_propia(
+def registrar_asistencia_propia(
     request: Request,
     asignacion_id: UUID,
     participante_id: UUID,
@@ -3685,7 +4399,7 @@ async def registrar_asistencia_propia(
     PostgreSQL ejecuta en una sola transacción:
     - validación del actor y permiso REPORT_ATTENDANCE;
     - evaluación previa del ciclo de vida;
-    - validación de asignación y ventana temporal;
+    - validación de instancia y ventana temporal;
     - validación de participación ACEPTADA y propiedad;
     - validación de asistencia PENDIENTE;
     - registro de estado, motivo y geolocalización;
@@ -3693,7 +4407,7 @@ async def registrar_asistencia_propia(
     - evaluación posterior del ciclo de vida.
 
     Si la actividad ya terminó y existe una asistencia PRESENTE,
-    la asignación puede pasar a REALIZADA dentro de la misma transacción.
+    la instancia puede pasar a REALIZADA dentro de la misma transacción.
     """
 
     supabase = get_supabase_client()
@@ -3751,20 +4465,20 @@ async def registrar_asistencia_propia(
             if error_code == "ASSIGNMENT_NOT_FOUND":
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail="La asignación no existe.",
+                    detail="La instancia no existe.",
                 )
 
             if error_code == "ASSIGNMENT_INACTIVE":
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail="La asignación se encuentra inactiva.",
+                    detail="La instancia se encuentra inactiva.",
                 )
 
             if error_code == "ASSIGNMENT_CLOSED":
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
-                        "La asignación ya no admite marcación "
+                        "La instancia ya no admite marcación "
                         "de asistencia propia."
                     ),
                 )
@@ -3774,7 +4488,7 @@ async def registrar_asistencia_propia(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
                         "La asistencia propia solo puede registrarse "
-                        "desde la hora de inicio de la asignación."
+                        "desde la hora de inicio de la instancia."
                     ),
                 )
 
@@ -3793,7 +4507,7 @@ async def registrar_asistencia_propia(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=(
                         "La participación no existe o no pertenece "
-                        "a esta asignación."
+                        "a esta instancia."
                     ),
                 )
 
@@ -3882,6 +4596,9 @@ async def registrar_asistencia_propia(
                 "la operación."
             )
 
+        from app.services.attendance_location import enrich_attendance
+        enrich_attendance(supabase, participante_id, payload.latitud, payload.longitud)
+
         return _obtener_asistencia_actualizada(
             supabase,
             participante_id=participante_id,
@@ -3907,7 +4624,7 @@ async def registrar_asistencia_propia(
     "/{asignacion_id}/participaciones/{participante_id}/asistencia/regularizar",
     response_model=AsistenciaSummary,
 )
-async def regularizar_asistencia(
+def regularizar_asistencia(
     request: Request,
     asignacion_id: UUID,
     participante_id: UUID,
@@ -3921,7 +4638,7 @@ async def regularizar_asistencia(
 
     PostgreSQL ejecuta en una sola transacción:
     - validación del actor y permiso MANAGE_ATTENDANCE;
-    - validación de la asignación;
+    - validación de la instancia;
     - validación de participación ACEPTADA;
     - actualización de la asistencia;
     - auditoría MANAGE_ATTENDANCE;
@@ -3931,6 +4648,9 @@ async def regularizar_asistencia(
     La regularización administrativa no modifica las coordenadas GPS
     históricas almacenadas en la asistencia.
     """
+
+    if current_user.role_code not in ('SUPERADMIN', 'DIRECTIVA'):
+        raise HTTPException(403, 'Solo Superadmin y Directiva pueden regularizar asistencia.')
 
     supabase = get_supabase_client()
 
@@ -3984,13 +4704,13 @@ async def regularizar_asistencia(
             if error_code == "ASSIGNMENT_NOT_FOUND":
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail="La asignación no existe.",
+                    detail="La instancia no existe.",
                 )
 
             if error_code == "ASSIGNMENT_INACTIVE":
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail="La asignación se encuentra inactiva.",
+                    detail="La instancia se encuentra inactiva.",
                 )
 
             if error_code == "ASSIGNMENT_CANCELLED":
@@ -3998,7 +4718,7 @@ async def regularizar_asistencia(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
                         "No se puede regularizar asistencia de una "
-                        "asignación CANCELADA."
+                        "instancia CANCELADA."
                     ),
                 )
 
@@ -4007,7 +4727,7 @@ async def regularizar_asistencia(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail=(
                         "Solo DIRECTIVA o SUPERADMIN pueden modificar "
-                        "una asignación NO_REALIZADA."
+                        "una instancia NO_REALIZADA."
                     ),
                 )
 
@@ -4016,7 +4736,7 @@ async def regularizar_asistencia(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=(
                         "La participación no existe o no pertenece "
-                        "a esta asignación."
+                        "a esta instancia."
                     ),
                 )
 
@@ -4068,7 +4788,7 @@ async def regularizar_asistencia(
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
-                        "La asignación cambió de estado antes de "
+                        "La instancia cambió de estado antes de "
                         "completar la regularización."
                     ),
                 )

@@ -73,8 +73,9 @@ export default function AsignacionCreateForm({ opciones, onCreate, onClose, init
       && (!colegio.data || coordinadores.length > 0))
   )
   const monitorIds = new Set(coordinador?.monitor_ids)
+  const sinColegio = tipo?.codigo === 'CAPACITACION' || tipo?.codigo === 'EVENTO_CASA_CENTRAL'
   const usuarios = limitarMonitores
-    ? opciones.participantes.filter((item) => item.role_code === 'MONITOR' && monitorIds.has(item.id))
+    ? opciones.participantes.filter((item) => item.role_code === 'MONITOR' && (sinColegio || monitorIds.has(item.id)))
     : opciones.participantes
   const filas = limitarMonitores ? participantes.map((item) => (
     item.usuario_id && !usuarios.some((user) => user.id === item.usuario_id)
@@ -187,7 +188,7 @@ export default function AsignacionCreateForm({ opciones, onCreate, onClose, init
           {espacios.data && !espacioOptions?.length && <p className="assignments-warning">No hay espacios activos disponibles para este ramo y actividad.</p>}
         </section>}
         {tipo && !escolar && <section className="assignments-form-section"><h3>Lugar</h3><label>Lugar de la actividad<input required maxLength={250} value={form.lugar ?? ''} onChange={(event) => change('lugar', event.target.value)} /></label></section>}
-        {limitarMonitores && user?.role_code === 'COORDINADOR' && !form.colegio_id && <p>Selecciona un colegio para ver tus monitores asignados.</p>}
+        {limitarMonitores && user?.role_code === 'COORDINADOR' && escolar && !form.colegio_id && <p>Selecciona un colegio para ver tus monitores asignados.</p>}
         {limitarMonitores && user?.role_code === 'DIRECTIVA' && coordinadores.length > 1 && !coordinador && <p>Selecciona un coordinador para ver sus monitores.</p>}
         {limitarMonitores && coordinador && !usuarios.some((item) => item.role_code === 'MONITOR') && <p className="assignments-warning">Este coordinador no tiene monitores activos asignados en el colegio.</p>}
         <AsignacionParticipantes rows={filas} usuarios={usuarios} tipos={opciones.tipos_participacion} onChange={setParticipantes}

@@ -14,11 +14,13 @@ Utiliza simulaciones de los servicios externos. No introducir credenciales
 reales ni ejecutar estas pruebas contra datos de producción.
 """
 import unittest
+from datetime import date, time
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 from fastapi import HTTPException
 from app.api import asignacion_catalogos as api
+from app.api import asignaciones
 
 
 class Consulta:
@@ -165,6 +167,46 @@ class CatalogosAsignacionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(('eq', 'activo', True), db.queries['usuarios'].calls)
         self.assertIn(('is', 'deleted_at', 'null'), db.queries['usuarios'].calls)
         self.assertIn(('eq', 'activo', True), db.queries['tipos_participacion'].calls)
+
+    def test_creacion_no_escolar_conserva_responsable_y_valida_monitores(self):
+        actor = SimpleNamespace(id=uuid4(), role_code="COORDINADOR")
+        monitor = uuid4()
+        request = SimpleNamespace(state=SimpleNamespace(), client=None, headers={})
+        participante = SimpleNamespace(usuario_id=monitor, tipo_participacion_id=uuid4())
+        payload = asignaciones.AsignacionCreate(
+            tipo_actividad_id=uuid4(),
+            fecha=date(2030, 1, 2),
+            hora_inicio=time(10),
+            hora_fin=time(11),
+            lugar="Casa Central",
+            participantes=[vars(participante)],
+        )
+        db = Mock()
+        db.rpc.return_value.execute.return_value.data = {"ok": True, "asignacion_id": str(uuid4())}
+        with (
+            patch.object(asignaciones, "get_supabase_client", return_value=db),
+            patch.object(asignaciones, "_scope_coordinador", return_value={str(uuid4()): {str(monitor)}}),
+            patch.object(asignaciones, "_obtener_tipo_actividad") as tipo,
+            patch.object(asignaciones, "_validar_permiso_tipo_actividad"),
+            patch.object(asignaciones, "_validar_participantes"),
+            patch.object(asignaciones, "_validar_contactos"),
+            patch.object(asignaciones, "_obtener_detalle_asignacion"),
+        ):
+            for codigo in ("CAPACITACION", "EVENTO_CASA_CENTRAL"):
+                with self.subTest(codigo=codigo):
+                    tipo.return_value = {"codigo": codigo}
+                    asignaciones.crear_asignacion(request, payload, actor)
+                    argumentos = db.rpc.call_args.args[1]
+                    self.assertIsNone(argumentos["p_colegio_id"])
+                    self.assertEqual(argumentos["p_coordinador_id"], str(actor.id))
+                    self.assertEqual(argumentos["p_participantes"][0]["usuario_id"], str(monitor))
+
+            db.rpc.reset_mock()
+            payload.participantes[0].usuario_id = uuid4()
+            with self.assertRaises(HTTPException) as error:
+                asignaciones.crear_asignacion(request, payload, actor)
+            self.assertEqual(error.exception.status_code, 403)
+            db.rpc.assert_not_called()
 
 
 if __name__ == "__main__":

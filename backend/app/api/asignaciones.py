@@ -1336,6 +1336,7 @@ def _validar_acceso_monitor_asignacion(
 AVISO_CREACION_COORDINADOR = (
     "Contacta a tu Directiva para que te asigne un colegio con al menos un monitor activo."
 )
+AVISO_MONITOR_FUERA_DE_SCOPE = "Selecciona solo monitores activos asignados a tu coordinación."
 
 
 def _scope_coordinador(supabase, *, coordinador_id: UUID) -> dict[str, set[str]]:
@@ -1516,10 +1517,16 @@ def _validar_monitor_coordinador(
     supabase,
     *,
     coordinador_id: UUID,
-    colegio_id: UUID,
+    colegio_id: UUID | None,
     monitor_id: UUID,
 ) -> None:
-    """Valida que el monitor pertenezca al coordinador en ese colegio."""
+    """Valida la relación con el monitor en el colegio o en el alcance general."""
+
+    if colegio_id is None:
+        scope = _scope_coordinador(supabase, coordinador_id=coordinador_id)
+        if any(str(monitor_id) in ids for ids in scope.values()):
+            return
+        raise HTTPException(403, "El monitor seleccionado no está asignado a este coordinador.")
 
     response = (
         supabase.table("coordinador_monitor_colegio")
@@ -1548,21 +1555,16 @@ def _validar_participantes_edicion_coordinador(
     """
     Restringe la edición de participantes de un Coordinador a su propio
     alcance operativo. Puede mantenerse a sí mismo como participante y solo
-    puede seleccionar monitores asociados a él dentro del colegio de la
-    instancia.
+    puede seleccionar monitores asociados a él. En instancias escolares,
+    la relación debe corresponder al colegio de la instancia.
     """
 
-    if colegio_id is None:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="El coordinador solo puede editar participantes en instancias asociadas a uno de sus colegios.",
+    if colegio_id is not None:
+        _validar_colegio_coordinador(
+            supabase,
+            coordinador_id=coordinador_id,
+            colegio_id=colegio_id,
         )
-
-    _validar_colegio_coordinador(
-        supabase,
-        coordinador_id=coordinador_id,
-        colegio_id=colegio_id,
-    )
 
     for participante in participantes:
         if str(participante.usuario_id) == str(coordinador_id):
@@ -2133,6 +2135,8 @@ def actualizar_asignacion(
             coordinador_id=requested_coordinator,
             actor=current_user,
         )
+        if target_colegio is None and current_user.role_code != "COORDINADOR":
+            coordinador_responsable = asignacion_actual.coordinador_id
         if coordinador_responsable != asignacion_actual.coordinador_id or "coordinador_id" in payload.model_fields_set:
             payload.coordinador_id = coordinador_responsable
             payload.model_fields_set.add("coordinador_id")
@@ -2752,7 +2756,7 @@ def agregar_participante(
                 _validar_monitor_coordinador(
                     supabase,
                     coordinador_id=current_user.id,
-                    colegio_id=UUID(asignacion_scope["colegio_id"]),
+                    colegio_id=UUID(asignacion_scope["colegio_id"]) if asignacion_scope["colegio_id"] else None,
                     monitor_id=payload.usuario_id,
                 )
 
@@ -3346,7 +3350,7 @@ def reasignar_participante(
                 _validar_monitor_coordinador(
                     supabase,
                     coordinador_id=current_user.id,
-                    colegio_id=UUID(asignacion_scope["colegio_id"]),
+                    colegio_id=UUID(asignacion_scope["colegio_id"]) if asignacion_scope["colegio_id"] else None,
                     monitor_id=payload.nuevo_usuario_id,
                 )
 
@@ -3523,9 +3527,9 @@ def _resolver_coordinador_responsable(
     coordinador_id: UUID | None,
     actor: AuthenticatedUser,
 ) -> UUID | None:
-    """Resuelve y valida el coordinador responsable de una instancia escolar."""
+    """Resuelve y valida el coordinador responsable de la instancia."""
     if colegio_id is None:
-        return None
+        return actor.id if actor.role_code == "COORDINADOR" else None
 
     rows = (
         supabase.table("usuario_colegio")
@@ -3597,8 +3601,12 @@ def crear_asignacion(
     try:
         if current_user.role_code == "COORDINADOR":
             scope = _scope_coordinador(supabase, coordinador_id=current_user.id)
-            if str(payload.colegio_id) not in scope:
+            if not scope or (payload.colegio_id is not None and str(payload.colegio_id) not in scope):
                 raise HTTPException(403, AVISO_CREACION_COORDINADOR)
+            if payload.colegio_id is None:
+                monitor_ids = set().union(*scope.values())
+                if any(str(participante.usuario_id) not in monitor_ids for participante in payload.participantes):
+                    raise HTTPException(403, AVISO_MONITOR_FUERA_DE_SCOPE)
 
         coordinador_responsable = _resolver_coordinador_responsable(
             supabase,
@@ -3809,6 +3817,8 @@ def crear_asignacion(
         _validar_error_solapamiento(exc)
         if "COORDINATOR_CREATION_SCOPE_REQUIRED" in str(exc):
             raise HTTPException(403, AVISO_CREACION_COORDINADOR) from exc
+        if "COORDINATOR_PARTICIPANT_SCOPE_REQUIRED" in str(exc):
+            raise HTTPException(403, AVISO_MONITOR_FUERA_DE_SCOPE) from exc
         if "ASSIGNMENT_ACADEMIC_UNAVAILABLE" in str(exc):
             raise HTTPException(409, "La asignatura o el espacio no está disponible para el nivel del curso. Actualiza las opciones.") from exc
         if "ASSIGNMENT_RESOURCE_UNAVAILABLE" in str(exc):

@@ -123,7 +123,12 @@ Usuarios → Editar → Acceso y contraseña → Enviar nueva invitación utiliz
 Supabase Auth/SMTP, no la cola de actividades. SUPERADMIN y DIRECTIVA requieren
 UPDATE_USER; DIRECTIVA no recupera cuentas SUPERADMIN. Se utiliza el correo actual
 del perfil y se audita antes de contactar al proveedor. Una solicitud no demuestra
-entrega. Autorizar /restablecer-password en las Redirect URLs de Supabase Auth.
+entrega. En **Authentication → URL Configuration → Redirect URLs** de Supabase,
+autorizar las URL completas del frontend de cada ambiente para
+`/establecer-password` (alta de usuarios) y `/restablecer-password` (reenvío y
+recuperación). El dominio debe coincidir con `FRONTEND_URL` del backend del
+ambiente. La plantilla de invitación debe usar `{{ .ConfirmationURL }}` para el
+enlace que verifica la invitación y conserva su destino.
 
 ## Verificación
 

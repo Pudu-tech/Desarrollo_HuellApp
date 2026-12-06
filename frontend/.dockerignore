@@ -1,0 +1,26 @@
+# Limita el contexto a las entradas de compilación y a la configuración de Nginx.
+**
+!package.json
+!package-lock.json
+!index.html
+!vite.config.ts
+!tsconfig*.json
+!nginx.conf
+!public/
+!public/**
+!src/
+!src/**
+
+# Los valores públicos se pasan mediante argumentos de compilación.
+# Excluye archivos privados y cachés también dentro de src/ y public/.
+**/.env
+**/.env.*
+**/.git
+**/.npmrc
+**/node_modules
+**/.vite
+**/.cache
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx

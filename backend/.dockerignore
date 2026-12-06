@@ -1,0 +1,21 @@
+# Incluye únicamente el código y las dependencias necesarios para la API.
+**
+!requirements.txt
+!app/
+!app/**
+
+# Excluye configuración privada y artefactos incluso dentro de app/.
+**/.env
+**/.env.*
+**/.git
+**/.venv
+**/venv
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx

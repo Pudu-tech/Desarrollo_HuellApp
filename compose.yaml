@@ -1,0 +1,32 @@
+# Dos servicios locales. Supabase y Brevo se mantienen como servicios externos.
+services:
+  backend:
+    build: ./backend
+    # Variables privadas disponibles únicamente al ejecutar la API.
+    env_file: ./backend/.env.docker
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      # /health comprueba la API sin consultar la base de datos.
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  frontend:
+    build:
+      context: ./frontend
+      # El navegador recibe estos valores como parte del bundle de Vite.
+      args:
+        VITE_API_URL: "${VITE_API_URL:?Configura VITE_API_URL en .env.docker}"
+        VITE_SUPABASE_URL: "${VITE_SUPABASE_URL:?Configura VITE_SUPABASE_URL en .env.docker}"
+        VITE_SUPABASE_PUBLISHABLE_KEY: "${VITE_SUPABASE_PUBLISHABLE_KEY:?Configura VITE_SUPABASE_PUBLISHABLE_KEY en .env.docker}"
+    ports:
+      - "127.0.0.1:5173:8080"
+    healthcheck:
+      # Comprueba que Nginx puede servir el HTML compilado.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/index.html"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
